@@ -2,14 +2,13 @@ use std::{fs::File, io::Read, path::Path};
 
 use anyhow::{Result, anyhow};
 
-use encoding_rs::{CoderResult, Decoder, Encoding, UTF_8};
-use ropey::{Rope, RopeBuilder};
+use encoding_rs::{CoderResult, Decoder, Encoding};
+use ropey::{Rope, RopeBuilder, str_utils::byte_to_char_idx};
+use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
 #[derive(Clone)]
 pub struct Document {
     rope: Rope,
-    encoding: &'static Encoding,
-    has_bom: bool,
 }
 
 const BUF_SIZE: usize = 8192;
@@ -24,29 +23,22 @@ impl Document {
         if path.exists() {
             let mut file = File::open(path)?;
 
-            let (rope, encoding, has_bom) = Self::rope_from_reader(&mut file)?;
+            let rope = Self::rope_from_reader(&mut file)?;
 
-            Ok(Self {
-                rope,
-                encoding,
-                has_bom,
-            })
+            Ok(Self { rope })
         } else {
             Ok(Self {
                 rope: Rope::from("\n"),
-                encoding: UTF_8,
-                has_bom: false,
             })
         }
     }
 
-    fn rope_from_reader(file: &mut File) -> Result<(Rope, &'static Encoding, bool)> {
+    fn rope_from_reader(file: &mut File) -> Result<Rope> {
         let mut buffer = [0u8; BUF_SIZE];
         let mut buffer_out = [0u8; BUF_SIZE];
         let mut rope_builder = RopeBuilder::new();
 
-        let (encoding, has_bom, mut decoder, bytes_read) =
-            Self::read_and_detect_encoding(file, None, &mut buffer)?;
+        let (mut decoder, bytes_read) = Self::read_and_detect_encoding(file, None, &mut buffer)?;
 
         let mut buffer_slice = &buffer[..bytes_read];
         let mut is_empty = bytes_read == 0;
@@ -83,17 +75,17 @@ impl Document {
             buffer_slice = &buffer[..read];
             is_empty = read == 0;
         }
-        Ok((rope_builder.finish(), encoding, has_bom))
+        Ok(rope_builder.finish())
     }
 
     fn read_and_detect_encoding(
         file: &mut File,
         encoding: Option<&'static Encoding>,
         buffer: &mut [u8],
-    ) -> Result<(&'static Encoding, bool, Decoder, usize)> {
+    ) -> Result<(Decoder, usize)> {
         let bytes_read = file.read(buffer)?;
         let is_empty = bytes_read == 0;
-        let (encoding, has_bom) = encoding
+        let (encoding, _) = encoding
             .map(|en| (en, false))
             .or_else(|| Encoding::for_bom(&buffer[..bytes_read]).map(|(en, _)| (en, true)))
             .unwrap_or_else(|| {
@@ -102,16 +94,184 @@ impl Document {
                 (det.guess(None, true), false)
             });
 
-        Ok((encoding, has_bom, encoding.new_decoder(), bytes_read))
+        Ok((encoding.new_decoder(), bytes_read))
     }
 
     pub fn get_lines(&self) -> Vec<String> {
-        let lines: Vec<String> = self
-            .rope
-            .lines()
-            .map(|line| String::from(line.to_string()))
-            .collect();
+        let lines: Vec<String> = self.rope.lines().map(|line| line.to_string()).collect();
 
         lines
+    }
+
+    pub fn get_line_idx(&self, cursor: usize) -> usize {
+        self.rope.char_to_line(cursor)
+    }
+
+    pub fn get_byte_at_char(&self, cursor: usize) -> usize {
+        self.rope.char_to_byte(cursor)
+    }
+
+    pub fn get_line_offset(&self, byte_idx: usize, line_idx: usize) -> usize {
+        let line_idx = self.rope.line_to_byte(line_idx);
+
+        byte_idx - line_idx
+    }
+
+    pub fn char_len(&self) -> usize {
+        self.rope.len_chars()
+    }
+
+    pub fn nth_next_grapheme_boundary(&self, char_idx: usize, n: usize) -> usize {
+        let mut byte_idx = self.rope.char_to_byte(char_idx);
+
+        let (mut chunk, mut chunk_byte_idx, mut chunk_char_idx, _chunk_line_idx) =
+            self.rope.chunk_at_byte(byte_idx);
+
+        let mut grapheme_cursor = GraphemeCursor::new(byte_idx, self.rope.len_bytes(), true);
+
+        for _ in 0..n {
+            loop {
+                match grapheme_cursor.next_boundary(chunk, chunk_byte_idx) {
+                    Ok(None) => return self.rope.len_chars(),
+                    Ok(Some(boundary)) => {
+                        byte_idx = boundary;
+                        break;
+                    }
+                    Err(GraphemeIncomplete::NextChunk) => {
+                        chunk_byte_idx += chunk.len();
+                        let (
+                            next_chunk,
+                            _next_chunk_byte_idx,
+                            next_chunk_char_idx,
+                            _next_chunk_line_idx,
+                        ) = self.rope.chunk_at_byte(chunk_byte_idx);
+
+                        chunk = next_chunk;
+                        chunk_char_idx = next_chunk_char_idx;
+                    }
+                    Err(GraphemeIncomplete::PreContext(context_end)) => {
+                        let context_chunk = self.rope.chunk_at_byte(context_end - 1).0;
+                        grapheme_cursor
+                            .provide_context(context_chunk, context_end - context_chunk.len());
+                    }
+                    _ => unreachable!("No other result should occur."),
+                }
+            }
+        }
+
+        let char_offset_in_chunk = byte_to_char_idx(chunk, byte_idx - chunk_byte_idx);
+
+        chunk_char_idx + char_offset_in_chunk
+    }
+
+    pub fn nth_prev_grapheme_boundary(&self, char_idx: usize, n: usize) -> usize {
+        let mut byte_idx = self.rope.char_to_byte(char_idx);
+
+        let (mut chunk, mut chunk_byte_idx, mut chunk_char_idx, _chunk_line_idx) =
+            self.rope.chunk_at_byte(byte_idx);
+
+        let mut grapheme_cursor = GraphemeCursor::new(byte_idx, self.rope.len_bytes(), true);
+
+        for _ in 0..n {
+            loop {
+                match grapheme_cursor.prev_boundary(chunk, chunk_byte_idx) {
+                    Ok(None) => return 0,
+                    Ok(Some(boundary)) => {
+                        byte_idx = boundary;
+                        break;
+                    }
+                    Err(GraphemeIncomplete::PrevChunk) => {
+                        let (
+                            prev_chunk,
+                            prev_chunk_byte_idx,
+                            prev_chunk_char_idx,
+                            _prev_chunk_line_idx,
+                        ) = self.rope.chunk_at_byte(chunk_byte_idx - 1);
+
+                        chunk = prev_chunk;
+                        chunk_byte_idx = prev_chunk_byte_idx;
+                        chunk_char_idx = prev_chunk_char_idx;
+                    }
+                    Err(GraphemeIncomplete::PreContext(context_end)) => {
+                        let context_chunk = self.rope.chunk_at_byte(context_end - 1).0;
+                        grapheme_cursor
+                            .provide_context(context_chunk, context_end - context_chunk.len());
+                    }
+                    _ => unreachable!("No other result should occur."),
+                }
+            }
+        }
+
+        let char_offset_in_chunk = byte_to_char_idx(chunk, byte_idx - chunk_byte_idx);
+
+        chunk_char_idx + char_offset_in_chunk
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    // Create a temp file with the given bytes
+    fn open_bytes(bytes: &[u8]) -> Document {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(bytes).unwrap();
+
+        Document::open(file.path()).unwrap()
+    }
+
+    #[test]
+    fn open_utf8_file() {
+        let document = open_bytes("héllo\nwörld\n".as_bytes());
+
+        assert_eq!(document.rope.to_string(), "héllo\nwörld\n");
+    }
+
+    #[test]
+    fn line_offset_after_multibyte_chars() {
+        let document = open_bytes("héllo\nwörld\n".as_bytes());
+
+        // 'w' is char 6 but byte 7, because 'é' takes two bytes
+        assert_eq!(document.get_byte_at_char(6), 7);
+        assert_eq!(document.get_line_idx(6), 1);
+        assert_eq!(document.get_line_offset(7, 1), 0);
+
+        // 'r' comes after 'ö' on the second line
+        let byte_idx = document.get_byte_at_char(8);
+        assert_eq!(document.get_line_offset(byte_idx, 1), 3);
+    }
+
+    #[test]
+    fn missing_file_gives_empty_rope() {
+        let directory = tempfile::tempdir().unwrap();
+        let document = Document::open(&directory.path().join("empty.txt")).unwrap();
+
+        assert_eq!(document.rope.to_string(), "\n");
+    }
+
+    #[test]
+    fn opening_dir_throws_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let document = Document::open(directory.path());
+
+        assert!(document.is_err());
+    }
+
+    #[test]
+    fn grapheme_boundaries_across_chunks() {
+        let count = 2000;
+        let document = open_bytes("e\u{301}".repeat(count).as_bytes());
+        assert!(document.rope.chunks().count() > 1);
+
+        for i in 0..count {
+            assert_eq!(document.nth_next_grapheme_boundary(i * 2, 1), (i + 1) * 2);
+            assert_eq!(document.nth_prev_grapheme_boundary((i + 1) * 2, 1), i * 2);
+        }
+
+        let end = document.char_len();
+        assert_eq!(document.nth_next_grapheme_boundary(end, 1), end);
+        assert_eq!(document.nth_prev_grapheme_boundary(0, 1), 0);
     }
 }

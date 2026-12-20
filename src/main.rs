@@ -3,6 +3,7 @@ use gpui_platform::application;
 
 use crate::editor::Editor;
 
+mod command;
 mod document;
 mod editor;
 

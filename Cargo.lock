@@ -988,6 +988,8 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "ropey",
+ "tempfile",
+ "unicode-segmentation",
 ]
 
 [[package]]
