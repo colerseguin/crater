@@ -1,202 +1,53 @@
 use gpui::{
-    App, AppContext, Bounds, Context, Element, Entity, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render, ShapedLine, Style, Styled,
-    TextAlign, TextRun, Window, WindowOptions, div, fill, point, relative, rgb, size,
+    App, AppContext, Context, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    Styled, WindowOptions, div, relative, rgb,
 };
 use std::path::Path;
 
-use crate::{command::KeyInput, document::Document};
+use crate::{
+    command::KeyInput,
+    document::Document,
+    ui::{Theme, get_theme},
+};
 
-const BACKGROUND_COLOR: u32 = 0x2d353b;
-const TEXT_COLOR: u32 = 0xffffff;
-const CURSOR_COLOR: u32 = 0xffffff;
+mod editor_surface;
 
-struct EditorSurface {
-    editor: Entity<Editor>,
+pub enum Mode {
+    Normal,
+    Insert,
+    Visual,
+    Command,
 }
 
-struct LineState {
-    lines: Vec<ShapedLine>,
-    line_height: Pixels,
-    cursor: Option<CursorLayout>,
-}
-
-struct CursorLayout {
-    bounds: Bounds<Pixels>,
-    text: Option<ShapedLine>,
-}
-
-impl CursorLayout {
-    fn paint(&self, line_height: Pixels, window: &mut Window, cx: &mut App) {
-        window.paint_quad(fill(self.bounds, rgb(CURSOR_COLOR)));
-
-        if let Some(text) = &self.text {
-            paint_line(text, self.bounds.origin, line_height, window, cx);
-        }
-    }
-}
-
-fn paint_line(
-    line: &ShapedLine,
-    origin: Point<Pixels>,
-    line_height: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if let Err(e) = line.paint(origin, line_height, TextAlign::Left, None, window, cx) {
-        eprintln!("Failed to render line: {e}");
-    }
-}
-
-impl IntoElement for EditorSurface {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
-impl Element for EditorSurface {
-    type RequestLayoutState = ();
-    type PrepaintState = LineState;
-
-    fn id(&self) -> Option<gpui::ElementId> {
-        None
-    }
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&gpui::GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
-        window: &mut gpui::Window,
-        cx: &mut App,
-    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
-        let mut style = Style::default();
-        style.size.width = relative(1.0).into();
-        style.size.height = relative(1.0).into();
-
-        let layout = window.request_layout(style, None, cx);
-
-        (layout, ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&gpui::GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<gpui::Pixels>,
-        _child: &mut Self::RequestLayoutState,
-        window: &mut gpui::Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let editor = self.editor.read(cx);
-        let mut shaped_lines = Vec::<ShapedLine>::new();
-        let doc_lines = editor.document.get_lines();
-
-        let line_height: Pixels = window.line_height();
-        let line_idx = editor.document.get_line_idx(editor.cursor);
-
-        let text_system = window.text_system();
-        let text_style = window.text_style();
-        let font = text_style.font();
-        let font_size = text_style.font_size.to_pixels(window.rem_size());
-
-        let shape = |text: &str, color: u32| {
-            let text_run = TextRun {
-                len: text.len(),
-                font: font.clone(),
-                color: rgb(color).into(),
-                ..Default::default()
-            };
-
-            text_system.shape_line(text.to_string().into(), font_size, &[text_run], None)
-        };
-
-        let mut cursor_layout: Option<CursorLayout> = None;
-        let space_width = shape(" ", TEXT_COLOR).width();
-
-        for (idx, line) in doc_lines.iter().enumerate() {
-            let text = line.trim_end_matches(['\n', '\r']);
-            let shaped = shape(text, TEXT_COLOR);
-
-            if idx == line_idx {
-                let byte_idx = editor.document.get_byte_at_char(editor.cursor);
-                let line_offset = editor.document.get_line_offset(byte_idx, line_idx);
-
-                let x_pos = shaped.x_for_index(line_offset);
-                let cursor_char = text[line_offset.min(text.len())..].chars().next();
-                let width = match cursor_char {
-                    Some(c) => shaped.x_for_index(line_offset + c.len_utf8()) - x_pos,
-                    None => space_width,
-                };
-
-                cursor_layout = Some(CursorLayout {
-                    bounds: Bounds {
-                        origin: bounds.origin + point(x_pos, line_height * idx),
-                        size: size(width, line_height),
-                    },
-                    text: cursor_char.map(|c| shape(&c.to_string(), BACKGROUND_COLOR)),
-                });
-            }
-
-            shaped_lines.push(shaped);
-        }
-
-        LineState {
-            lines: shaped_lines,
-            line_height,
-            cursor: cursor_layout,
-        }
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&gpui::GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: gpui::Bounds<gpui::Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        state: &mut Self::PrepaintState,
-        window: &mut gpui::Window,
-        cx: &mut App,
-    ) {
-        window.paint_quad(fill(bounds, rgb(BACKGROUND_COLOR)));
-
-        for (idx, line) in state.lines.iter().enumerate() {
-            let origin = point(bounds.origin.x, bounds.origin.y + state.line_height * idx);
-            paint_line(line, origin, state.line_height, window, cx);
-        }
-
-        if let Some(cursor) = &state.cursor {
-            cursor.paint(state.line_height, window, cx);
-        }
-    }
+pub struct EditorState {
+    document: Document,
+    cursor: usize,
+    mode: Mode,
 }
 
 pub struct Editor {
-    document: Document,
-    cursor: usize,
+    state: EditorState,
     focus_handle: FocusHandle,
+    theme: Theme,
 }
 
 impl Editor {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let path = std::env::args()
-            .nth(1)
-            .expect("Failed to load path to file");
-        let document = Document::open(Path::new(&path)).expect("Failed to load document");
+    pub fn new(document: Document, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
 
         Self {
-            document,
-            cursor: 0,
+            state: EditorState::new(document),
             focus_handle,
+            theme: get_theme(),
         }
     }
 
     pub fn open_editor(cx: &mut App) {
+        let path = std::env::args()
+            .nth(1)
+            .expect("Failed to load path to file");
+        let document = Document::open(Path::new(&path)).expect("Failed to load document");
+
         let window_options = WindowOptions {
             titlebar: None,
             window_bounds: None,
@@ -208,13 +59,23 @@ impl Editor {
         };
 
         cx.open_window(window_options, |window, cx| {
-            let editor = cx.new(|cx| Editor::new(cx));
+            let editor = cx.new(|cx| Editor::new(document, cx));
             let focus_handle = editor.read(cx).focus_handle.clone();
             window.focus(&focus_handle, cx);
 
             editor
         })
         .expect("failed to open window");
+    }
+}
+
+impl EditorState {
+    pub fn new(document: Document) -> Self {
+        Self {
+            document,
+            mode: Mode::Normal,
+            cursor: 0,
+        }
     }
 
     pub fn move_cursor_n_graphemes_left(&mut self, n: usize) {
@@ -224,6 +85,56 @@ impl Editor {
     pub fn move_cursor_n_graphemes_right(&mut self, n: usize) {
         self.cursor = self.document.nth_next_grapheme_boundary(self.cursor, n);
     }
+
+    pub fn move_cursor_n_lines_up(&mut self, n: usize) {
+        let line_idx = self.document.get_line_idx(self.cursor);
+        let col = self.cursor - self.document.get_char_idx_at_line(line_idx);
+
+        let new_line_idx = line_idx.saturating_sub(n);
+
+        if let Some(line) = self.document.get_line(new_line_idx) {
+            let line_start_idx = self.document.get_char_idx_at_line(new_line_idx);
+            let line_ending_len = line
+                .chars_at(line.len_chars())
+                .reversed()
+                .take_while(|char| matches!(char, '\n' | '\r'))
+                .count();
+            let max_col = line.len_chars() - line_ending_len;
+
+            self.cursor = line_start_idx + col.min(max_col);
+        }
+    }
+
+    pub fn move_cursor_n_lines_down(&mut self, n: usize) {
+        let line_idx = self.document.get_line_idx(self.cursor);
+        let col = self.cursor - self.document.get_char_idx_at_line(line_idx);
+
+        let last_line_idx = self.document.get_lines_len().saturating_sub(1);
+        let new_line_idx = last_line_idx.min(line_idx + n);
+
+        if let Some(line) = self.document.get_line(new_line_idx) {
+            let line_start_idx = self.document.get_char_idx_at_line(new_line_idx);
+            let line_ending_len = line
+                .chars_at(line.len_chars())
+                .reversed()
+                .take_while(|char| matches!(char, '\n' | '\r'))
+                .count();
+            let max_col = line.len_chars() - line_ending_len;
+
+            self.cursor = line_start_idx + col.min(max_col);
+        }
+    }
+
+    pub fn get_line(&self) -> usize {
+        self.document.get_line_idx(self.cursor)
+    }
+
+    pub fn get_col(&self) -> usize {
+        let line_idx = self.document.get_line_idx(self.cursor);
+        let char_idx = self.document.get_char_idx_at_line(line_idx);
+
+        self.cursor.saturating_sub(char_idx)
+    }
 }
 
 impl Render for Editor {
@@ -232,6 +143,16 @@ impl Render for Editor {
         _window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> impl gpui::prelude::IntoElement {
+        let theme = get_theme();
+        let mode = match self.state.mode {
+            Mode::Normal => "NOR",
+            Mode::Insert => "INS",
+            Mode::Visual => "VIS",
+            Mode::Command => "CMD",
+        };
+        let line = self.state.get_line() + 1;
+        let col = self.state.get_col() + 1;
+
         div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
@@ -240,11 +161,19 @@ impl Render for Editor {
                 match event {
                     KeyInput::Character(str) => match str.as_str() {
                         "h" => {
-                            this.move_cursor_n_graphemes_left(1);
+                            this.state.move_cursor_n_graphemes_left(1);
                             cx.notify();
                         }
                         "l" => {
-                            this.move_cursor_n_graphemes_right(1);
+                            this.state.move_cursor_n_graphemes_right(1);
+                            cx.notify();
+                        }
+                        "k" => {
+                            this.state.move_cursor_n_lines_up(1);
+                            cx.notify();
+                        }
+                        "j" => {
+                            this.state.move_cursor_n_lines_down(1);
                             cx.notify();
                         }
                         _ => {}
@@ -254,14 +183,123 @@ impl Render for Editor {
             }))
             .size_full()
             .p_2()
-            .bg(rgb(BACKGROUND_COLOR))
+            .flex()
+            .bg(rgb(self.theme.bg))
             .font_family("JetBrainsMono Nerd Font")
             .line_height(relative(1.5))
-            .text_color(rgb(0x2d353b))
+            .text_color(rgb(self.theme.text))
             .flex_col()
             .gap_y_1()
-            .child(EditorSurface {
-                editor: cx.entity().clone(),
-            })
+            .child(editor_surface::EditorSurface::new(cx.entity().clone()))
+            .child(
+                div()
+                    .text_color(rgb(theme.status_line_text))
+                    .w_full()
+                    .p_1()
+                    .bg(rgb(theme.status_line_bg))
+                    .flex()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_x_2()
+                            .child(mode)
+                            .child(self.state.document.file_name()),
+                    )
+                    .child(format!("{}:{}", line, col)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(text: &str) -> EditorState {
+        EditorState::new(Document::from_str(text))
+    }
+
+    #[test]
+    fn left_at_start_stays_put() {
+        let mut s = state("abc\n");
+        s.move_cursor_n_graphemes_left(1);
+        assert_eq!(s.cursor, 0);
+    }
+
+    #[test]
+    fn left_moves_back_one_grapheme() {
+        let mut s = state("abc\n");
+        s.cursor = 2;
+        s.move_cursor_n_graphemes_left(1);
+        assert_eq!(s.cursor, 1);
+    }
+
+    #[test]
+    fn right_moves_forward_n_graphemes() {
+        let mut s = state("abcdef\n");
+        s.move_cursor_n_graphemes_right(3);
+        assert_eq!(s.cursor, 3);
+    }
+
+    #[test]
+    fn right_skips_whole_grapheme_cluster() {
+        let mut s = state("e\u{301}x\n");
+        s.move_cursor_n_graphemes_right(1);
+        assert_eq!(s.cursor, 2);
+    }
+
+    #[test]
+    fn left_skips_whole_grapheme_cluster() {
+        let mut s = state("e\u{301}x\n");
+        s.cursor = 2;
+        s.move_cursor_n_graphemes_left(1);
+        assert_eq!(s.cursor, 0);
+    }
+
+    #[test]
+    fn down_keeps_column() {
+        let mut s = state("abcd\nefgh\n");
+        s.cursor = 2;
+        s.move_cursor_n_lines_down(1);
+        assert_eq!(s.cursor, 7);
+    }
+
+    #[test]
+    fn up_keeps_column() {
+        let mut s = state("abcd\nefgh\n");
+        s.cursor = 7;
+        s.move_cursor_n_lines_up(1);
+        assert_eq!(s.cursor, 2);
+    }
+
+    #[test]
+    fn up_on_first_line_keeps_cursor_on_first_line() {
+        let mut s = state("abcd\nefgh\n");
+        s.cursor = 2;
+        s.move_cursor_n_lines_up(1);
+        assert_eq!(s.cursor, 2);
+    }
+
+    #[test]
+    fn down_clamps_to_shorter_line_without_landing_on_newline() {
+        let mut s = state("abcdef\nab\n");
+        s.cursor = 5;
+        s.move_cursor_n_lines_down(1);
+        assert_eq!(s.cursor, 9);
+    }
+
+    #[test]
+    fn up_clamps_with_crlf() {
+        let mut s = state("ab\r\nabcdef\r\n");
+        s.cursor = 4 + 5;
+        s.move_cursor_n_lines_up(1);
+        assert_eq!(s.cursor, 2);
+    }
+
+    #[test]
+    fn down_by_large_n_goes_to_last_line() {
+        let mut s = state("a\nb\nc");
+        s.move_cursor_n_lines_down(100);
+        assert_eq!(s.document.get_line_idx(s.cursor), 2);
     }
 }

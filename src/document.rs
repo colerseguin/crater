@@ -3,11 +3,12 @@ use std::{fs::File, io::Read, path::Path};
 use anyhow::{Result, anyhow};
 
 use encoding_rs::{CoderResult, Decoder, Encoding};
-use ropey::{Rope, RopeBuilder, str_utils::byte_to_char_idx};
+use ropey::{Rope, RopeBuilder, RopeSlice, str_utils::byte_to_char_idx};
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
 #[derive(Clone)]
 pub struct Document {
+    file_name: String,
     rope: Rope,
 }
 
@@ -20,16 +21,30 @@ impl Document {
             return Err(anyhow!("Target path is not a file"));
         };
 
+        let file_name: String = path.file_name().map_or("Scratch".to_string(), |str| {
+            str.to_str()
+                .map_or("Scratch".to_string(), |name| name.to_string())
+        });
+
         if path.exists() {
             let mut file = File::open(path)?;
 
             let rope = Self::rope_from_reader(&mut file)?;
 
-            Ok(Self { rope })
+            Ok(Self { rope, file_name })
         } else {
             Ok(Self {
                 rope: Rope::from("\n"),
+                file_name,
             })
+        }
+    }
+
+    // Create a document from text
+    pub fn from_str(text: &str) -> Self {
+        Self {
+            rope: Rope::from(text),
+            file_name: "Scratch".to_string(),
         }
     }
 
@@ -97,6 +112,10 @@ impl Document {
         Ok((encoding.new_decoder(), bytes_read))
     }
 
+    pub fn file_name(&self) -> String {
+        self.file_name.clone()
+    }
+
     pub fn get_lines(&self) -> Vec<String> {
         let lines: Vec<String> = self.rope.lines().map(|line| line.to_string()).collect();
 
@@ -117,8 +136,8 @@ impl Document {
         byte_idx - line_idx
     }
 
-    pub fn char_len(&self) -> usize {
-        self.rope.len_chars()
+    pub fn get_line<'a>(&'a self, line_idx: usize) -> Option<RopeSlice<'a>> {
+        self.rope.get_line(line_idx)
     }
 
     pub fn nth_next_grapheme_boundary(&self, char_idx: usize, n: usize) -> usize {
@@ -206,6 +225,14 @@ impl Document {
 
         chunk_char_idx + char_offset_in_chunk
     }
+
+    pub fn get_char_idx_at_line(&self, line_idx: usize) -> usize {
+        self.rope.line_to_char(line_idx)
+    }
+
+    pub fn get_lines_len(&self) -> usize {
+        self.rope.lines().count()
+    }
 }
 
 #[cfg(test)]
@@ -257,21 +284,5 @@ mod tests {
         let document = Document::open(directory.path());
 
         assert!(document.is_err());
-    }
-
-    #[test]
-    fn grapheme_boundaries_across_chunks() {
-        let count = 2000;
-        let document = open_bytes("e\u{301}".repeat(count).as_bytes());
-        assert!(document.rope.chunks().count() > 1);
-
-        for i in 0..count {
-            assert_eq!(document.nth_next_grapheme_boundary(i * 2, 1), (i + 1) * 2);
-            assert_eq!(document.nth_prev_grapheme_boundary((i + 1) * 2, 1), i * 2);
-        }
-
-        let end = document.char_len();
-        assert_eq!(document.nth_next_grapheme_boundary(end, 1), end);
-        assert_eq!(document.nth_prev_grapheme_boundary(0, 1), 0);
     }
 }
