@@ -116,12 +116,6 @@ impl Document {
         self.file_name.clone()
     }
 
-    pub fn get_lines(&self) -> Vec<String> {
-        let lines: Vec<String> = self.rope.lines().map(|line| line.to_string()).collect();
-
-        lines
-    }
-
     pub fn get_line_idx(&self, cursor: usize) -> usize {
         self.rope.char_to_line(cursor)
     }
@@ -231,7 +225,15 @@ impl Document {
     }
 
     pub fn get_lines_len(&self) -> usize {
-        self.rope.lines().count()
+        self.rope.len_lines()
+    }
+
+    pub fn get_line_range(&self, start: usize, count: usize) -> Vec<String> {
+        self.rope
+            .lines_at(start.min(self.rope.len_lines()))
+            .take(count)
+            .map(|line| line.to_string())
+            .collect()
     }
 }
 

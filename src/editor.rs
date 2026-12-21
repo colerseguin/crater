@@ -22,13 +22,15 @@ pub enum Mode {
 pub struct EditorState {
     document: Document,
     cursor: usize,
+    max_col: usize,
     mode: Mode,
+    x_scroll: f64,
+    y_scroll: f64,
 }
 
 pub struct Editor {
     state: EditorState,
     focus_handle: FocusHandle,
-    theme: Theme,
 }
 
 impl Editor {
@@ -38,7 +40,6 @@ impl Editor {
         Self {
             state: EditorState::new(document),
             focus_handle,
-            theme: get_theme(),
         }
     }
 
@@ -75,20 +76,31 @@ impl EditorState {
             document,
             mode: Mode::Normal,
             cursor: 0,
+            max_col: 0,
+            x_scroll: 0.0,
+            y_scroll: 0.0,
         }
+    }
+
+    fn set_max_col(&mut self) {
+        let line_idx = self.document.get_line_idx(self.cursor);
+        let line_start = self.document.get_char_idx_at_line(line_idx);
+
+        self.max_col = self.cursor - line_start;
     }
 
     pub fn move_cursor_n_graphemes_left(&mut self, n: usize) {
         self.cursor = self.document.nth_prev_grapheme_boundary(self.cursor, n);
+        self.set_max_col();
     }
 
     pub fn move_cursor_n_graphemes_right(&mut self, n: usize) {
         self.cursor = self.document.nth_next_grapheme_boundary(self.cursor, n);
+        self.set_max_col();
     }
 
     pub fn move_cursor_n_lines_up(&mut self, n: usize) {
         let line_idx = self.document.get_line_idx(self.cursor);
-        let col = self.cursor - self.document.get_char_idx_at_line(line_idx);
 
         let new_line_idx = line_idx.saturating_sub(n);
 
@@ -101,13 +113,12 @@ impl EditorState {
                 .count();
             let max_col = line.len_chars() - line_ending_len;
 
-            self.cursor = line_start_idx + col.min(max_col);
+            self.cursor = line_start_idx + self.max_col.min(max_col);
         }
     }
 
     pub fn move_cursor_n_lines_down(&mut self, n: usize) {
         let line_idx = self.document.get_line_idx(self.cursor);
-        let col = self.cursor - self.document.get_char_idx_at_line(line_idx);
 
         let last_line_idx = self.document.get_lines_len().saturating_sub(1);
         let new_line_idx = last_line_idx.min(line_idx + n);
@@ -121,7 +132,7 @@ impl EditorState {
                 .count();
             let max_col = line.len_chars() - line_ending_len;
 
-            self.cursor = line_start_idx + col.min(max_col);
+            self.cursor = line_start_idx + self.max_col.min(max_col);
         }
     }
 
@@ -184,10 +195,10 @@ impl Render for Editor {
             .size_full()
             .p_2()
             .flex()
-            .bg(rgb(self.theme.bg))
+            .bg(rgb(theme.bg))
             .font_family("JetBrainsMono Nerd Font")
             .line_height(relative(1.5))
-            .text_color(rgb(self.theme.text))
+            .text_color(rgb(theme.text))
             .flex_col()
             .gap_y_1()
             .child(editor_surface::EditorSurface::new(cx.entity().clone()))
@@ -230,6 +241,7 @@ mod tests {
     fn left_moves_back_one_grapheme() {
         let mut s = state("abc\n");
         s.cursor = 2;
+        s.set_max_col();
         s.move_cursor_n_graphemes_left(1);
         assert_eq!(s.cursor, 1);
     }
@@ -252,6 +264,7 @@ mod tests {
     fn left_skips_whole_grapheme_cluster() {
         let mut s = state("e\u{301}x\n");
         s.cursor = 2;
+        s.set_max_col();
         s.move_cursor_n_graphemes_left(1);
         assert_eq!(s.cursor, 0);
     }
@@ -260,6 +273,7 @@ mod tests {
     fn down_keeps_column() {
         let mut s = state("abcd\nefgh\n");
         s.cursor = 2;
+        s.set_max_col();
         s.move_cursor_n_lines_down(1);
         assert_eq!(s.cursor, 7);
     }
@@ -268,6 +282,7 @@ mod tests {
     fn up_keeps_column() {
         let mut s = state("abcd\nefgh\n");
         s.cursor = 7;
+        s.set_max_col();
         s.move_cursor_n_lines_up(1);
         assert_eq!(s.cursor, 2);
     }
@@ -276,6 +291,7 @@ mod tests {
     fn up_on_first_line_keeps_cursor_on_first_line() {
         let mut s = state("abcd\nefgh\n");
         s.cursor = 2;
+        s.set_max_col();
         s.move_cursor_n_lines_up(1);
         assert_eq!(s.cursor, 2);
     }
@@ -284,6 +300,7 @@ mod tests {
     fn down_clamps_to_shorter_line_without_landing_on_newline() {
         let mut s = state("abcdef\nab\n");
         s.cursor = 5;
+        s.set_max_col();
         s.move_cursor_n_lines_down(1);
         assert_eq!(s.cursor, 9);
     }
@@ -292,6 +309,7 @@ mod tests {
     fn up_clamps_with_crlf() {
         let mut s = state("ab\r\nabcdef\r\n");
         s.cursor = 4 + 5;
+        s.set_max_col();
         s.move_cursor_n_lines_up(1);
         assert_eq!(s.cursor, 2);
     }
