@@ -3,9 +3,12 @@ use gpui_platform::application;
 
 use crate::editor::Editor;
 
+mod action;
 mod command;
 mod document;
 mod editor;
+mod input;
+mod keybind;
 mod transaction;
 mod ui;
 

@@ -1,4 +1,4 @@
-use gpui::{Context, Entity, KeyDownEvent, ParentElement, Render, Styled, div, px, rgb};
+use gpui::{Context, Entity, KeyDownEvent, Modifiers, ParentElement, Render, Styled, div, px, rgb};
 
 use crate::{editor::Editor, ui::get_theme};
 
@@ -8,18 +8,34 @@ pub enum KeyInput {
     Enter,
     Space,
     Escape,
+    Tab,
+}
+
+pub struct KeyEvent {
+    pub event: KeyInput,
+    pub mods: Modifiers,
+}
+
+impl KeyEvent {
+    pub fn new(event: KeyInput, mods: Modifiers) -> Self {
+        Self { event, mods }
+    }
 }
 
 impl KeyInput {
-    pub fn translate(event: &KeyDownEvent) -> Self {
+    pub fn translate(event: &KeyDownEvent) -> KeyEvent {
         let key = event.keystroke.key.clone();
+        let mods = event.keystroke.modifiers;
+
+        let create_event = |key: Self| -> KeyEvent { KeyEvent::new(key, mods) };
 
         match key.as_str() {
-            "enter" => Self::Enter,
-            "backspace" => Self::Backspace,
-            "escape" => Self::Escape,
-            "space" => Self::Space,
-            _ => Self::Character(key),
+            "enter" => create_event(Self::Enter),
+            "backspace" => create_event(Self::Backspace),
+            "escape" => create_event(Self::Escape),
+            "space" => create_event(Self::Space),
+            "tab" => create_event(Self::Tab),
+            _ => create_event(Self::Character(key)),
         }
     }
 }

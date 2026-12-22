@@ -6,6 +6,8 @@ use encoding_rs::{CoderResult, Decoder, Encoding};
 use ropey::{Rope, RopeBuilder, RopeSlice, str_utils::byte_to_char_idx};
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
+use crate::transaction::Transaction;
+
 #[derive(Clone)]
 pub struct Document {
     file_name: String,
@@ -236,12 +238,70 @@ impl Document {
             .collect()
     }
 
-    pub fn insert_at_cursor(&mut self, cursor: usize, val: &str) {
-        self.rope.insert(cursor, val);
+    pub fn run_transaction(&mut self, transaction: &Transaction) -> Transaction {
+        transaction.apply(&mut self.rope)
     }
 
-    pub fn remove_at_cursor(&mut self, cursor: usize) {
-        self.rope.remove(cursor - 1..cursor);
+    pub fn get_first_non_blank_char_in_line(&self, line_idx: usize) -> usize {
+        let line_start = self.get_char_idx_at_line(line_idx);
+
+        self.rope
+            .line(line_idx)
+            .chars()
+            .position(|ch| !ch.is_whitespace())
+            .map_or(line_start, |offset| line_start + offset)
+    }
+
+    pub fn get_char_at_end_of_line(&self, line_idx: usize) -> usize {
+        let line_start = self.get_char_idx_at_line(line_idx);
+
+        self.rope
+            .line(line_idx)
+            .chars()
+            .position(|ch| ch == '\n')
+            .map_or(line_start, |offset| line_start + offset)
+    }
+
+    pub fn get_line_center_char_idx(&self, line_idx: usize) -> usize {
+        let line_start = self.get_char_idx_at_line(line_idx);
+        let line_len = self.rope.line(line_idx).chars().len();
+
+        line_start + (line_len as f64 / 2.0).floor() as usize
+    }
+
+    pub fn get_center_line_char_idx(&self) -> usize {
+        let len = self.rope.lines().len();
+
+        let line_idx = (len as f64 / 2.0).floor() as usize;
+
+        self.get_char_idx_at_line(line_idx)
+    }
+
+    pub fn get_last_line_idx(&self) -> usize {
+        let last_line_idx = self.rope.len_lines() - 1;
+
+        self.get_char_idx_at_line(last_line_idx)
+    }
+
+    pub fn find_nth_char_forward(&self, pos: usize, char: char, n: usize) -> Option<usize> {
+        let start = pos + 1;
+
+        self.rope
+            .get_chars_at(start)?
+            .enumerate()
+            .filter(|(_, c)| *c == char)
+            .nth(n.saturating_sub(1))
+            .map(|(offset, _)| start + offset)
+    }
+
+    pub fn find_nth_char_backward(&self, pos: usize, char: char, n: usize) -> Option<usize> {
+        self.rope
+            .get_chars_at(pos)?
+            .reversed()
+            .enumerate()
+            .filter(|(_, c)| *c == char)
+            .nth(n.saturating_sub(1))
+            .map(|(offset, _)| pos - offset - 1)
     }
 }
 
@@ -294,5 +354,24 @@ mod tests {
         let document = Document::open(directory.path());
 
         assert!(document.is_err());
+    }
+
+    #[test]
+    fn find_char_forward_skips_char_at_pos() {
+        let document = Document::from_str("abcabc\n");
+
+        assert_eq!(document.find_nth_char_forward(0, 'a', 1), Some(3));
+        assert_eq!(document.find_nth_char_forward(3, 'a', 1), None);
+        assert_eq!(document.find_nth_char_forward(7, 'a', 1), None);
+    }
+
+    #[test]
+    fn find_char_backward_finds_closest_match() {
+        let document = Document::from_str("abcabc\n");
+
+        assert_eq!(document.find_nth_char_backward(5, 'a', 1), Some(3));
+        assert_eq!(document.find_nth_char_backward(3, 'a', 1), Some(0));
+        assert_eq!(document.find_nth_char_backward(0, 'a', 1), None);
+        assert_eq!(document.find_nth_char_backward(5, 'z', 1), None);
     }
 }
