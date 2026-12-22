@@ -6,6 +6,7 @@ use crate::editor::Editor;
 mod command;
 mod document;
 mod editor;
+mod transaction;
 mod ui;
 
 fn main() {
