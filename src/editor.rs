@@ -1,13 +1,13 @@
 use gpui::{
-    App, AppContext, Context, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
-    Styled, WindowOptions, div, relative, rgb,
+    App, AppContext, Context, Entity, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement,
+    Render, Styled, WindowOptions, div, relative, rgb,
 };
-use std::path::Path;
+use std::{path::Path, rc::Rc};
 
 use crate::{
-    command::KeyInput,
+    command::{CommandLine, KeyInput},
     document::Document,
-    ui::{Theme, get_theme},
+    ui::get_theme,
 };
 
 mod editor_surface;
@@ -31,15 +31,18 @@ pub struct EditorState {
 pub struct Editor {
     state: EditorState,
     focus_handle: FocusHandle,
+    cmd_line: Entity<CommandLine>,
 }
 
 impl Editor {
     pub fn new(document: Document, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
+        let cmd_line = cx.new(|cx| CommandLine::new(cx));
 
         Self {
             state: EditorState::new(document),
             focus_handle,
+            cmd_line,
         }
     }
 
@@ -146,6 +149,16 @@ impl EditorState {
 
         self.cursor.saturating_sub(char_idx)
     }
+
+    pub fn insert(&mut self, val: &str) {
+        self.document.insert_at_cursor(self.cursor, val);
+        self.move_cursor_n_graphemes_right(1);
+    }
+
+    pub fn remove(&mut self) {
+        self.document.remove_at_cursor(self.cursor);
+        self.move_cursor_n_graphemes_left(1);
+    }
 }
 
 impl Render for Editor {
@@ -169,28 +182,98 @@ impl Render for Editor {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
                 let event = KeyInput::translate(ev);
 
-                match event {
-                    KeyInput::Character(str) => match str.as_str() {
-                        "h" => {
-                            this.state.move_cursor_n_graphemes_left(1);
+                match this.state.mode {
+                    Mode::Normal => match event {
+                        KeyInput::Character(str) => match str.as_str() {
+                            "h" => {
+                                this.state.move_cursor_n_graphemes_left(1);
+                                cx.notify();
+                            }
+                            "l" => {
+                                this.state.move_cursor_n_graphemes_right(1);
+                                cx.notify();
+                            }
+                            "k" => {
+                                this.state.move_cursor_n_lines_up(1);
+                                cx.notify();
+                            }
+                            "j" => {
+                                this.state.move_cursor_n_lines_down(1);
+                                cx.notify();
+                            }
+                            "i" => {
+                                this.state.mode = Mode::Insert;
+                                cx.notify();
+                            }
+                            ":" => {
+                                this.state.mode = Mode::Command;
+                                this.cmd_line.update(cx, |cmd, _| {
+                                    cmd.search_val.push(':');
+                                });
+                                cx.notify();
+                            }
+                            _ => {}
+                        },
+                        _ => {}
+                    },
+                    Mode::Insert => match event {
+                        KeyInput::Character(str) => match str.as_str() {
+                            _ => {
+                                this.state.insert(str.as_str());
+                                cx.notify();
+                            }
+                        },
+                        KeyInput::Backspace => {
+                            this.state.remove();
                             cx.notify();
                         }
-                        "l" => {
-                            this.state.move_cursor_n_graphemes_right(1);
+                        KeyInput::Escape => {
+                            this.state.mode = Mode::Normal;
                             cx.notify();
                         }
-                        "k" => {
-                            this.state.move_cursor_n_lines_up(1);
+                        KeyInput::Space => {
+                            this.state.insert(" ");
                             cx.notify();
                         }
-                        "j" => {
-                            this.state.move_cursor_n_lines_down(1);
+                        KeyInput::Enter => {
+                            this.state.insert("\n");
                             cx.notify();
+                        }
+                    },
+                    Mode::Visual => {}
+                    Mode::Command => match event {
+                        KeyInput::Character(str) => {
+                            this.cmd_line.update(cx, |cmd, _| {
+                                cmd.search_val.push_str(str.as_str());
+                            });
+                            cx.notify();
+                        }
+                        KeyInput::Escape => {
+                            this.cmd_line.update(cx, |cmd, _| {
+                                cmd.search_val = "".into();
+                            });
+                            this.state.mode = Mode::Normal;
+                            cx.notify();
+                        }
+                        KeyInput::Backspace => {
+                            this.cmd_line.update(cx, |cmd, _| {
+                                if cmd.search_val.len() == 1 {
+                                    return;
+                                }
+                                cmd.search_val.pop();
+                            });
+                            cx.notify();
+                        }
+                        KeyInput::Enter => {
+                            let command = &this.cmd_line.read(cx).search_val[1..];
+
+                            if command == "quit" || command == "q" {
+                                cx.quit();
+                            }
                         }
                         _ => {}
                     },
-                    _ => {}
-                }
+                };
             }))
             .size_full()
             .p_2()
@@ -219,6 +302,7 @@ impl Render for Editor {
                     )
                     .child(format!("{}:{}", line, col)),
             )
+            .child(self.cmd_line.clone())
     }
 }
 

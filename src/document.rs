@@ -235,6 +235,14 @@ impl Document {
             .map(|line| line.to_string())
             .collect()
     }
+
+    pub fn insert_at_cursor(&mut self, cursor: usize, val: &str) {
+        self.rope.insert(cursor, val);
+    }
+
+    pub fn remove_at_cursor(&mut self, cursor: usize) {
+        self.rope.remove(cursor - 1..cursor);
+    }
 }
 
 #[cfg(test)]
