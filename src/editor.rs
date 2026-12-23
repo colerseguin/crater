@@ -5,11 +5,14 @@ use gpui::{
 use std::path::Path;
 
 use crate::{
-    action::{Action, Command, Direction, Motion, Operator, Target},
-    command::{CommandLine, KeyInput},
+    action::{Action, Command, Operator, Target},
+    command::CommandLine,
     document::Document,
+    input::{key::Key, parser::Parser},
     keybind::handle_key_event,
-    transaction::{self, Transaction},
+    motion::Destination,
+    text_object::TextRange,
+    transaction::Transaction,
     ui::get_theme,
 };
 
@@ -22,21 +25,14 @@ pub enum Mode {
     Command,
 }
 
-pub enum PendingCallback {
-    Find((Direction, bool)),
-    Goto,
-}
-
 pub struct EditorState {
     pub document: Document,
     pub cursor: usize,
-    max_col: usize,
+    pub max_col: usize,
     pub mode: Mode,
     x_scroll: f64,
     y_scroll: f64,
-    count: Option<String>,
-    pub pending_callback: Option<PendingCallback>,
-    pending: Option<(Operator, Option<usize>)>,
+    pub parser: Parser,
     undo: Vec<Transaction>,
     redo: Vec<Transaction>,
 }
@@ -95,51 +91,9 @@ impl EditorState {
             max_col: 0,
             x_scroll: 0.0,
             y_scroll: 0.0,
-            count: None,
-            pending_callback: None,
-            pending: None,
+            parser: Parser::default(),
             undo: Vec::new(),
             redo: Vec::new(),
-        }
-    }
-
-    fn resolve_motion(&self, motion: Motion, n: usize) -> Option<usize> {
-        match motion {
-            Motion::Left => Some(self.document.nth_prev_grapheme_boundary(self.cursor, n)),
-            Motion::Right => Some(self.document.nth_next_grapheme_boundary(self.cursor, n)),
-            Motion::LineStart => Some(self.document.get_char_idx_at_line(self.get_line())),
-            Motion::LineEnd => Some(self.document.get_char_at_end_of_line(self.get_line())),
-            Motion::FirstInLine => Some(
-                self.document
-                    .get_first_non_blank_char_in_line(self.get_line()),
-            ),
-            Motion::FileEnd => Some(self.document.get_last_line_idx()),
-            Motion::FileStart => Some(0),
-            Motion::Find {
-                target,
-                direction,
-                till,
-            } => {
-                let found = match direction {
-                    Direction::Forward => {
-                        self.document.find_nth_char_forward(self.cursor, target, n)
-                    }
-                    Direction::Backward => {
-                        self.document.find_nth_char_backward(self.cursor, target, n)
-                    }
-                }?;
-
-                Some(match (till, direction) {
-                    (false, _) => found,
-                    (true, Direction::Forward) => {
-                        self.document.nth_prev_grapheme_boundary(found, 1)
-                    }
-                    (true, Direction::Backward) => {
-                        self.document.nth_next_grapheme_boundary(found, 1)
-                    }
-                })
-            }
-            _ => None,
         }
     }
 
@@ -147,53 +101,84 @@ impl EditorState {
         let n = command.repeat();
 
         match command.action {
-            Action::Move(Motion::Up) => self.move_cursor_n_lines_up(n),
-            Action::Move(Motion::Down) => self.move_cursor_n_lines_down(n),
             Action::Move(motion) => {
-                if let Some(target) = self.resolve_motion(motion, n) {
-                    self.cursor = target;
-                    self.set_max_col();
+                if let Some(dest) = Destination::resolve_motion(motion, self, command.count) {
+                    self.cursor = dest.pos;
+
+                    if !dest.keep_column {
+                        self.set_max_col();
+                    }
                 }
             }
             Action::Operate {
                 operator,
                 target: Target::Motion(motion),
             } => {
-                if let Some(target) = self.resolve_motion(motion, n) {
-                    let start = self.cursor.min(target);
-                    let mut end = self.cursor.max(target);
+                if let Some(dest) = Destination::resolve_motion(motion, self, command.count) {
+                    let range = dest.to_range(&self.document, self.cursor);
 
-                    if let Motion::Find {
-                        direction: Direction::Forward,
-                        ..
-                    } = motion
-                    {
-                        end = self.document.nth_next_grapheme_boundary(end, 1);
-                    }
-
-                    self.operate(operator, start, end);
+                    self.operate(operator, range);
                 }
             }
-            Action::Operate { .. } => {}
+            Action::Operate {
+                operator,
+                target: Target::TextObject { scope, object },
+            } => {
+                if let Some(range) = object.resolve(scope, self.document.text(), self.cursor) {
+                    self.operate(operator, range);
+                }
+            }
+            Action::Operate {
+                target: Target::Line,
+                operator,
+            } => {
+                let line = self.get_line();
+                let end_line = line.saturating_add(n).min(self.document.get_lines_len());
+                let start = self.document.get_char_idx_at_line(line);
+                let end = self.document.get_char_idx_at_line(end_line);
+
+                self.operate(
+                    operator,
+                    TextRange {
+                        start,
+                        end,
+                        linewise: true,
+                    },
+                );
+            }
             Action::Undo => (0..n).for_each(|_| self.undo()),
             Action::Redo => (0..n).for_each(|_| self.redo()),
+            Action::EnterInsert => self.mode = Mode::Insert,
+            Action::EnterCommandLine => self.mode = Mode::Command,
         }
     }
 
-    fn operate(&mut self, operator: Operator, start: usize, end: usize) {
+    fn operate(&mut self, operator: Operator, range: TextRange) {
         match operator {
-            Operator::Delete => self.delete_range(start, end),
+            Operator::Delete => self.delete_range(range),
             Operator::Change => {
-                self.delete_range(start, end);
+                self.delete_range(self.without_last_newline(range));
+                self.goto(range.start);
                 self.mode = Mode::Insert;
             }
             Operator::Yank => {}
         }
     }
 
-    fn delete_range(&mut self, start: usize, end: usize) {
-        if start < end {
-            self.apply(Transaction::delete(self.cursor, start, end));
+    fn without_last_newline(&self, mut range: TextRange) -> TextRange {
+        if range.linewise
+            && range.start < range.end
+            && self.document.text().char(range.end - 1) == '\n'
+        {
+            range.end = self.document.nth_prev_grapheme_boundary(range.end, 1);
+        }
+
+        range
+    }
+
+    fn delete_range(&mut self, range: TextRange) {
+        if range.start < range.end {
+            self.apply(Transaction::delete(self.cursor, range.start, range.end));
         }
     }
 
@@ -231,62 +216,12 @@ impl EditorState {
 
     pub fn remove(&mut self) {
         let start = self.document.nth_prev_grapheme_boundary(self.cursor, 1);
-        self.delete_range(start, self.cursor);
-    }
-
-    pub fn add_to_count(&mut self, val: String) {
-        if let Some(count) = self.count.clone() {
-            self.count = Some(count + val.as_str());
-        } else {
-            self.count = Some(val);
-        }
-    }
-
-    pub fn clear_count(&mut self) {
-        self.count = None;
-    }
-
-    pub fn count(&self) -> &Option<String> {
-        &self.count
-    }
-
-    fn take_count(&mut self) -> Option<usize> {
-        self.count.take().and_then(|count| count.parse().ok())
-    }
-
-    pub fn start_operator(&mut self, operator: Operator) {
-        self.pending = Some((operator, self.take_count()));
-    }
-
-    pub fn clear_pending(&mut self) {
-        self.pending_callback = None;
-        self.pending = None;
-        self.clear_count();
-    }
-
-    pub fn run_motion(&mut self, motion: Motion) {
-        let count = self.take_count();
-
-        let command = match self.pending.take() {
-            None => Command::new(count, Action::Move(motion)),
-            Some((operator, first)) => {
-                let count = match (first, count) {
-                    (Some(a), Some(b)) => Some(a.saturating_mul(b)),
-                    (a, b) => a.or(b),
-                };
-                let target = Target::Motion(motion);
-
-                Command::new(count, Action::Operate { operator, target })
-            }
+        let range = TextRange {
+            start,
+            end: self.cursor,
+            linewise: false,
         };
-
-        self.execute(command);
-    }
-
-    pub fn run_action(&mut self, action: Action) {
-        let count = self.take_count();
-        self.pending = None;
-        self.execute(Command::new(count, action));
+        self.delete_range(range);
     }
 
     fn set_max_col(&mut self) {
@@ -294,53 +229,6 @@ impl EditorState {
         let line_start = self.document.get_char_idx_at_line(line_idx);
 
         self.max_col = self.cursor - line_start;
-    }
-
-    pub fn move_cursor_n_graphemes_left(&mut self, n: usize) {
-        self.cursor = self.document.nth_prev_grapheme_boundary(self.cursor, n);
-        self.set_max_col();
-    }
-
-    pub fn move_cursor_n_graphemes_right(&mut self, n: usize) {
-        self.cursor = self.document.nth_next_grapheme_boundary(self.cursor, n);
-        self.set_max_col();
-    }
-
-    pub fn move_cursor_n_lines_up(&mut self, n: usize) {
-        let line_idx = self.document.get_line_idx(self.cursor);
-
-        let new_line_idx = line_idx.saturating_sub(n);
-
-        if let Some(line) = self.document.get_line(new_line_idx) {
-            let line_start_idx = self.document.get_char_idx_at_line(new_line_idx);
-            let line_ending_len = line
-                .chars_at(line.len_chars())
-                .reversed()
-                .take_while(|char| matches!(char, '\n' | '\r'))
-                .count();
-            let max_col = line.len_chars() - line_ending_len;
-
-            self.cursor = line_start_idx + self.max_col.min(max_col);
-        }
-    }
-
-    pub fn move_cursor_n_lines_down(&mut self, n: usize) {
-        let line_idx = self.document.get_line_idx(self.cursor);
-
-        let last_line_idx = self.document.get_lines_len().saturating_sub(1);
-        let new_line_idx = last_line_idx.min(line_idx + n);
-
-        if let Some(line) = self.document.get_line(new_line_idx) {
-            let line_start_idx = self.document.get_char_idx_at_line(new_line_idx);
-            let line_ending_len = line
-                .chars_at(line.len_chars())
-                .reversed()
-                .take_while(|char| matches!(char, '\n' | '\r'))
-                .count();
-            let max_col = line.len_chars() - line_ending_len;
-
-            self.cursor = line_start_idx + self.max_col.min(max_col);
-        }
     }
 
     pub fn get_line(&self) -> usize {
@@ -379,9 +267,7 @@ impl Render for Editor {
         div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
-                let event = KeyInput::translate(ev);
-
-                handle_key_event(event, this, cx);
+                handle_key_event(Key::normalize(ev), this, cx);
             }))
             .size_full()
             .p_2()
@@ -408,7 +294,13 @@ impl Render for Editor {
                             .child(mode)
                             .child(self.state.document.file_name()),
                     )
-                    .child(format!("{}:{}", line, col)),
+                    .child(
+                        div()
+                            .flex()
+                            .gap_x_2()
+                            .child(self.state.parser.to_string())
+                            .child(format!("{}:{}", line, col)),
+                    ),
             )
             .child(self.cmd_line.clone())
     }
@@ -417,6 +309,10 @@ impl Render for Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        action::{Direction, Motion},
+        input::{key::KeyCode, parser::ParserResult},
+    };
 
     fn state(text: &str) -> EditorState {
         EditorState::new(Document::from_str(text))
@@ -425,7 +321,7 @@ mod tests {
     #[test]
     fn left_at_start_stays_put() {
         let mut s = state("abc\n");
-        s.move_cursor_n_graphemes_left(1);
+        press(&mut s, "h");
         assert_eq!(s.cursor, 0);
     }
 
@@ -434,21 +330,21 @@ mod tests {
         let mut s = state("abc\n");
         s.cursor = 2;
         s.set_max_col();
-        s.move_cursor_n_graphemes_left(1);
+        press(&mut s, "h");
         assert_eq!(s.cursor, 1);
     }
 
     #[test]
     fn right_moves_forward_n_graphemes() {
         let mut s = state("abcdef\n");
-        s.move_cursor_n_graphemes_right(3);
+        press(&mut s, "3l");
         assert_eq!(s.cursor, 3);
     }
 
     #[test]
     fn right_skips_whole_grapheme_cluster() {
         let mut s = state("e\u{301}x\n");
-        s.move_cursor_n_graphemes_right(1);
+        press(&mut s, "l");
         assert_eq!(s.cursor, 2);
     }
 
@@ -457,7 +353,7 @@ mod tests {
         let mut s = state("e\u{301}x\n");
         s.cursor = 2;
         s.set_max_col();
-        s.move_cursor_n_graphemes_left(1);
+        press(&mut s, "h");
         assert_eq!(s.cursor, 0);
     }
 
@@ -466,7 +362,7 @@ mod tests {
         let mut s = state("abcd\nefgh\n");
         s.cursor = 2;
         s.set_max_col();
-        s.move_cursor_n_lines_down(1);
+        press(&mut s, "j");
         assert_eq!(s.cursor, 7);
     }
 
@@ -475,7 +371,7 @@ mod tests {
         let mut s = state("abcd\nefgh\n");
         s.cursor = 7;
         s.set_max_col();
-        s.move_cursor_n_lines_up(1);
+        press(&mut s, "k");
         assert_eq!(s.cursor, 2);
     }
 
@@ -484,7 +380,7 @@ mod tests {
         let mut s = state("abcd\nefgh\n");
         s.cursor = 2;
         s.set_max_col();
-        s.move_cursor_n_lines_up(1);
+        press(&mut s, "k");
         assert_eq!(s.cursor, 2);
     }
 
@@ -493,7 +389,7 @@ mod tests {
         let mut s = state("abcdef\nab\n");
         s.cursor = 5;
         s.set_max_col();
-        s.move_cursor_n_lines_down(1);
+        press(&mut s, "j");
         assert_eq!(s.cursor, 9);
     }
 
@@ -502,23 +398,36 @@ mod tests {
         let mut s = state("ab\r\nabcdef\r\n");
         s.cursor = 4 + 5;
         s.set_max_col();
-        s.move_cursor_n_lines_up(1);
+        press(&mut s, "k");
         assert_eq!(s.cursor, 2);
     }
 
     #[test]
     fn down_by_large_n_goes_to_last_line() {
         let mut s = state("a\nb\nc");
-        s.move_cursor_n_lines_down(100);
+        press(&mut s, "100j");
         assert_eq!(s.document.get_line_idx(s.cursor), 2);
     }
 
+    fn press(s: &mut EditorState, keys: &str) {
+        for c in keys.chars() {
+            let key = Key::new(KeyCode::Character(c), false, false);
+
+            if let ParserResult::Complete(command) = s.parser.feed(key, false) {
+                s.execute(command);
+            }
+        }
+    }
+
     fn find(s: &mut EditorState, target: char, direction: Direction, till: bool) {
-        s.run_motion(Motion::Find {
-            target,
-            direction,
-            till,
-        });
+        s.execute(Command::new(
+            None,
+            Action::Move(Motion::Find {
+                target,
+                direction,
+                till,
+            }),
+        ));
     }
 
     #[test]
@@ -565,8 +474,17 @@ mod tests {
         ] {
             let mut s = state("abcde\n");
             s.goto(start);
-            s.start_operator(Operator::Delete);
-            find(&mut s, target, direction, till);
+            s.execute(Command::new(
+                None,
+                Action::Operate {
+                    operator: Operator::Delete,
+                    target: Target::Motion(Motion::Find {
+                        target,
+                        direction,
+                        till,
+                    }),
+                },
+            ));
             assert_eq!(s.document.get_line_range(0, 1), vec![expected]);
         }
     }
@@ -574,24 +492,18 @@ mod tests {
     #[test]
     fn find_uses_count() {
         let mut s = state("a b a b a\n");
-        s.add_to_count("2".into());
-        find(&mut s, 'a', Direction::Forward, false);
+        press(&mut s, "2fa");
         assert_eq!(s.cursor, 8);
-        s.add_to_count("2".into());
-        find(&mut s, ' ', Direction::Backward, false);
+        press(&mut s, "2F ");
         assert_eq!(s.cursor, 5);
-        s.add_to_count("9".into());
-        find(&mut s, 'a', Direction::Backward, false);
+        press(&mut s, "9Fa");
         assert_eq!(s.cursor, 5);
     }
 
     #[test]
     fn operator_and_motion_counts_multiply() {
         let mut s = state("abcdefgh\n");
-        s.add_to_count("2".into());
-        s.start_operator(Operator::Delete);
-        s.add_to_count("3".into());
-        s.run_motion(Motion::Right);
+        press(&mut s, "2d3l");
         assert_eq!(s.document.get_line_range(0, 1), vec!["gh\n"]);
     }
 
@@ -610,8 +522,110 @@ mod tests {
             (Action::Redo, "ab\n"),
             (Action::Undo, "a\n"),
         ] {
-            s.run_action(action);
+            s.execute(Command::new(None, action));
             assert_eq!(s.document.get_line_range(0, 1), vec![expected]);
+        }
+    }
+
+    #[test]
+    fn delete_text_objects() {
+        for (text, cursor, keys, expected) in [
+            ("one two three\n", 5, "diw", "one  three\n"),
+            ("one two three\n", 5, "daw", "one three\n"),
+            ("f(a, b)\n", 3, "di(", "f()\n"),
+            ("x = \"hi\"\n", 5, "di\"", "x = \"\"\n"),
+            ("a\n\nb\n", 0, "dap", "b\n"),
+        ] {
+            let mut s = state(text);
+            s.goto(cursor);
+            press(&mut s, keys);
+            assert_eq!(s.document.text().to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn goto_keys() {
+        for (keys, expected) in [
+            ("gg", 0),
+            ("G", 10),
+            ("ge", 10),
+            ("gm", 7),
+            ("gM", 5),
+            ("g_", 9),
+        ] {
+            let mut s = state("abcd\nefgh\n");
+            s.goto(6);
+            press(&mut s, keys);
+            assert_eq!(s.cursor, expected, "{keys}");
+        }
+    }
+
+    #[test]
+    fn mode_keys() {
+        let mut s = state("abc\n");
+        press(&mut s, "i");
+        assert!(matches!(s.mode, Mode::Insert));
+
+        let mut s = state("abc\n");
+        press(&mut s, ":");
+        assert!(matches!(s.mode, Mode::Command));
+    }
+
+    #[test]
+    fn parser_shows_pending_keys() {
+        let mut s = state("abc\n");
+
+        for keys in ["2", "2d", "2d3", "2d3T", "di", "da", "3g", "f", "F", "t"] {
+            s.parser = Parser::default();
+            press(&mut s, keys);
+            assert_eq!(s.parser.to_string(), keys);
+        }
+
+        press(&mut s, "x");
+        assert_eq!(s.parser.to_string(), "");
+    }
+
+    #[test]
+    fn goto_line_uses_count() {
+        for (keys, expected) in [
+            ("5G", 8),
+            ("5gg", 8),
+            ("1G", 0),
+            ("G", 12),
+            ("gg", 0),
+            ("99G", 12),
+            ("99gg", 12),
+        ] {
+            let mut s = state("a\nb\nc\nd\ne\nf\n");
+            s.goto(4);
+            press(&mut s, keys);
+            assert_eq!(s.cursor, expected, "{keys}");
+        }
+    }
+
+    #[test]
+    fn delete_with_motions() {
+        for (text, cursor, keys, expected) in [
+            ("a\nb\nc\n", 0, "dj", "c\n"),
+            ("a\nb\nc\n", 2, "dk", "c\n"),
+            ("abc\ndef\nghi\n", 1, "dj", "ghi\n"),
+            ("ab\ncd\nef\n", 4, "dG", "ab\n"),
+            ("ab\ncd", 0, "dG", ""),
+            ("ab\ncd\n", 4, "dgg", ""),
+            ("a\nb\nc\nd\n", 2, "d3G", "a\nd\n"),
+            ("a\nb\nc\nd\n", 4, "d2gg", "a\nd\n"),
+            ("one two\n", 0, "dw", "two\n"),
+            ("one two three\n", 0, "d2w", "three\n"),
+            ("one two three\n", 8, "db", "one three\n"),
+            ("one two\n", 4, "d0", "two\n"),
+            ("one two\n", 3, "d$", "one\n"),
+        ] {
+            let mut s = state(text);
+            s.goto(cursor);
+            press(&mut s, keys);
+            assert_eq!(s.document.text().to_string(), expected, "{keys}");
+            press(&mut s, "u");
+            assert_eq!(s.document.text().to_string(), text, "{keys}");
         }
     }
 }

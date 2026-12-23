@@ -6,7 +6,10 @@ use encoding_rs::{CoderResult, Decoder, Encoding};
 use ropey::{Rope, RopeBuilder, RopeSlice, str_utils::byte_to_char_idx};
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
-use crate::transaction::Transaction;
+use crate::{
+    chars::{char_class, is_blank, skip_backward, skip_forward},
+    transaction::Transaction,
+};
 
 #[derive(Clone)]
 pub struct Document {
@@ -112,6 +115,10 @@ impl Document {
             });
 
         Ok((encoding.new_decoder(), bytes_read))
+    }
+
+    pub fn text(&self) -> &Rope {
+        &self.rope
     }
 
     pub fn file_name(&self) -> String {
@@ -222,6 +229,31 @@ impl Document {
         chunk_char_idx + char_offset_in_chunk
     }
 
+    pub fn nth_prev_line_pos(&self, cursor: usize, n: usize, col: usize) -> usize {
+        let line_idx = self.get_line_idx(cursor).saturating_sub(n);
+
+        self.get_pos_at_col(line_idx, col)
+    }
+
+    pub fn nth_next_line_pos(&self, cursor: usize, n: usize, col: usize) -> usize {
+        let last_line_idx = self.get_lines_len().saturating_sub(1);
+        let line_idx = self.get_line_idx(cursor).saturating_add(n);
+
+        self.get_pos_at_col(line_idx.min(last_line_idx), col)
+    }
+
+    fn get_pos_at_col(&self, line_idx: usize, col: usize) -> usize {
+        let line = self.rope.line(line_idx);
+        let line_ending_len = line
+            .chars_at(line.len_chars())
+            .reversed()
+            .take_while(|char| matches!(char, '\n' | '\r'))
+            .count();
+        let max_col = line.len_chars() - line_ending_len;
+
+        self.get_char_idx_at_line(line_idx) + col.min(max_col)
+    }
+
     pub fn get_char_idx_at_line(&self, line_idx: usize) -> usize {
         self.rope.line_to_char(line_idx)
     }
@@ -283,6 +315,13 @@ impl Document {
         self.get_char_idx_at_line(last_line_idx)
     }
 
+    pub fn get_numbered_line_pos(&self, line_number: usize) -> usize {
+        let last_line_idx = self.rope.len_lines() - 1;
+        let line_idx = line_number.saturating_sub(1).min(last_line_idx);
+
+        self.get_char_idx_at_line(line_idx)
+    }
+
     pub fn find_nth_char_forward(&self, pos: usize, char: char, n: usize) -> Option<usize> {
         let start = pos + 1;
 
@@ -302,6 +341,40 @@ impl Document {
             .filter(|(_, c)| *c == char)
             .nth(n.saturating_sub(1))
             .map(|(offset, _)| pos - offset - 1)
+    }
+
+    pub fn nth_next_word(&self, pos: usize, n: usize) -> usize {
+        let len = self.rope.len_chars();
+        let mut pos = pos;
+
+        for _ in 0..n {
+            let Some(c) = self.rope.get_char(pos) else {
+                return len;
+            };
+            let class = char_class(c);
+
+            pos = skip_forward(&self.rope, pos, len, |c| char_class(c) == class);
+            pos = skip_forward(&self.rope, pos, len, |c| is_blank(c));
+        }
+
+        pos
+    }
+
+    pub fn nth_prev_word(&self, pos: usize, n: usize) -> usize {
+        let mut pos = pos;
+
+        for _ in 0..n {
+            pos = skip_backward(&self.rope, pos, 0, |c| is_blank(c));
+
+            if pos == 0 {
+                return 0;
+            }
+
+            let class = char_class(self.rope.char(pos - 1));
+            pos = skip_backward(&self.rope, pos, 0, |c| char_class(c) == class);
+        }
+
+        pos
     }
 }
 
@@ -373,5 +446,30 @@ mod tests {
         assert_eq!(document.find_nth_char_backward(3, 'a', 1), Some(0));
         assert_eq!(document.find_nth_char_backward(0, 'a', 1), None);
         assert_eq!(document.find_nth_char_backward(5, 'z', 1), None);
+    }
+
+    #[test]
+    fn line_pos_keeps_column() {
+        let document = Document::from_str("abcd\nefgh\nijkl\n");
+
+        assert_eq!(document.nth_prev_line_pos(12, 1, 2), 7);
+        assert_eq!(document.nth_prev_line_pos(12, 9, 2), 2);
+        assert_eq!(document.nth_next_line_pos(2, 1, 2), 7);
+        assert_eq!(document.nth_next_line_pos(2, 2, 2), 12);
+        assert_eq!(document.nth_next_line_pos(5, usize::MAX, 2), 15);
+    }
+
+    #[test]
+    fn line_pos_clamps_before_line_ending() {
+        for (text, first_end, second_end) in [
+            ("bar\nfoobar\n", 3, 10),
+            ("bar\r\nfoobar\r\n", 3, 11),
+            ("bar\nfoobar", 3, 10),
+        ] {
+            let document = Document::from_str(text);
+
+            assert_eq!(document.nth_prev_line_pos(second_end, 1, 99), first_end);
+            assert_eq!(document.nth_next_line_pos(0, 1, 99), second_end);
+        }
     }
 }

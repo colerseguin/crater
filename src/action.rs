@@ -1,3 +1,5 @@
+use crate::text_object::TextObject;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Command {
     pub count: Option<usize>,
@@ -20,6 +22,8 @@ pub enum Action {
     Operate { operator: Operator, target: Target },
     Undo,
     Redo,
+    EnterInsert,
+    EnterCommandLine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,8 +51,10 @@ pub enum Motion {
     WordEnd,
     FirstInLine,
     LineStart,
+    LineMiddle,
     LineEnd,
     FileStart,
+    FileMiddle,
     FileEnd,
     Find {
         target: char,
@@ -67,12 +73,4 @@ pub enum Direction {
 pub enum Scope {
     Inside,
     Around,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TextObject {
-    Word,
-    Paragraph,
-    Quote(char),
-    Pair { open: char, close: char },
 }
