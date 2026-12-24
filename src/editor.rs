@@ -12,8 +12,9 @@ use crate::{
     keybind::handle_key_event,
     motion::Destination,
     text_object::TextRange,
-    transaction::Transaction,
+    transaction::{Edit, Transaction},
     ui::get_theme,
+    ui::text_input::{OnSubmit, TextInput},
 };
 
 mod editor_surface;
@@ -23,6 +24,17 @@ pub enum Mode {
     Insert,
     Visual,
     Command,
+}
+
+pub struct Register {
+    pub text: String,
+    pub linewise: bool,
+}
+
+impl Register {
+    pub fn new(text: String, linewise: bool) -> Self {
+        Self { text, linewise }
+    }
 }
 
 pub struct EditorState {
@@ -35,6 +47,7 @@ pub struct EditorState {
     pub parser: Parser,
     undo: Vec<Transaction>,
     redo: Vec<Transaction>,
+    pub register: Option<Register>,
 }
 
 pub struct Editor {
@@ -94,6 +107,7 @@ impl EditorState {
             parser: Parser::default(),
             undo: Vec::new(),
             redo: Vec::new(),
+            register: None,
         }
     }
 
@@ -124,7 +138,7 @@ impl EditorState {
                 operator,
                 target: Target::TextObject { scope, object },
             } => {
-                if let Some(range) = object.resolve(scope, self.document.text(), self.cursor) {
+                if let Some(range) = object.resolve(scope, self.document.text(), self.cursor, n) {
                     self.operate(operator, range);
                 }
             }
@@ -150,6 +164,8 @@ impl EditorState {
             Action::Redo => (0..n).for_each(|_| self.redo()),
             Action::EnterInsert => self.mode = Mode::Insert,
             Action::EnterCommandLine => self.mode = Mode::Command,
+            Action::EnterVisual => self.mode = Mode::Visual,
+            Action::Paste => self.paste(n),
         }
     }
 
@@ -161,8 +177,58 @@ impl EditorState {
                 self.goto(range.start);
                 self.mode = Mode::Insert;
             }
-            Operator::Yank => {}
+            Operator::Yank => self.yank_range(self.without_last_newline(range)),
         }
+    }
+
+    fn paste(&mut self, n: usize) {
+        let Some(register) = &self.register else {
+            return;
+        };
+
+        if register.linewise {
+            let lines = vec![register.text.as_str(); n].join("\n");
+            let next_line = self.get_line() + 1;
+
+            let (pos, text, cursor) = if next_line < self.document.get_lines_len() {
+                let pos = self.document.get_char_idx_at_line(next_line);
+                (pos, format!("{lines}\n"), pos + 1)
+            } else {
+                let pos = self.document.get_char_len();
+                (pos, format!("\n{lines}"), pos + 1)
+            };
+
+            self.apply(Transaction::new(
+                vec![Edit::insert(pos, text)],
+                self.cursor,
+                cursor,
+            ));
+        } else if !register.text.is_empty() {
+            let text = register.text.repeat(n);
+            let line_end = self.document.nth_next_line_pos(self.cursor, 0, usize::MAX);
+            let pos = self
+                .document
+                .nth_next_grapheme_boundary(self.cursor, 1)
+                .min(line_end);
+            let end = pos + text.chars().count();
+
+            self.apply(Transaction::new(
+                vec![Edit::insert(pos, text)],
+                self.cursor,
+                end,
+            ));
+            self.goto(self.document.nth_prev_grapheme_boundary(end, 1));
+        }
+    }
+
+    fn yank_range(&mut self, range: TextRange) {
+        let slice = self.document.get_slice(range.start, range.end).to_string();
+
+        self.set_register(Register::new(slice, range.linewise));
+    }
+
+    fn set_register(&mut self, register: Register) {
+        self.register = Some(register);
     }
 
     fn without_last_newline(&self, mut range: TextRange) -> TextRange {
@@ -248,6 +314,10 @@ impl EditorState {
     }
 }
 
+impl OnSubmit for Editor {
+    fn on_submit(&mut self, val: &str) -> () {}
+}
+
 impl Render for Editor {
     fn render(
         &mut self,
@@ -263,6 +333,9 @@ impl Render for Editor {
         };
         let line = self.state.get_line() + 1;
         let col = self.state.get_col() + 1;
+
+        let editor_entity = cx.entity().clone();
+        let text_input = cx.new(|thing| TextInput::new(thing, editor_entity, ":".into()));
 
         div()
             .track_focus(&self.focus_handle)
@@ -302,7 +375,7 @@ impl Render for Editor {
                             .child(format!("{}:{}", line, col)),
                     ),
             )
-            .child(self.cmd_line.clone())
+            .child(text_input)
     }
 }
 
@@ -550,8 +623,8 @@ mod tests {
             ("G", 10),
             ("ge", 10),
             ("gm", 7),
-            ("gM", 5),
-            ("g_", 9),
+            ("gM", 7),
+            ("g_", 8),
         ] {
             let mut s = state("abcd\nefgh\n");
             s.goto(6);

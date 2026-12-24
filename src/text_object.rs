@@ -21,12 +21,12 @@ pub struct TextRange {
 }
 
 impl TextObject {
-    pub fn resolve(self, scope: Scope, rope: &Rope, cursor: usize) -> Option<TextRange> {
+    pub fn resolve(self, scope: Scope, rope: &Rope, cursor: usize, n: usize) -> Option<TextRange> {
         match self {
-            Self::Word => word(scope, rope, cursor),
-            Self::Paragraph => paragraph(scope, rope, cursor),
+            Self::Word => word(scope, rope, cursor, n),
+            Self::Paragraph => paragraph(scope, rope, cursor, n),
             Self::Quote(quote) => quoted(scope, rope, cursor, quote),
-            Self::Pair { open, close } => pair(scope, rope, cursor, open, close),
+            Self::Pair { open, close } => pair(scope, rope, cursor, open, close, n),
         }
     }
 }
@@ -41,34 +41,56 @@ impl TextRange {
     }
 }
 
-fn word(scope: Scope, rope: &Rope, cursor: usize) -> Option<TextRange> {
+fn word(scope: Scope, rope: &Rope, cursor: usize, n: usize) -> Option<TextRange> {
     let (line_start, line_end) = line_bounds(rope, cursor);
 
     if cursor >= line_end {
         return None;
     }
 
+    let run_end = |pos: usize| {
+        let class = char_class(rope.char(pos));
+        skip_forward(rope, pos, line_end, |c| char_class(c) == class)
+    };
+
     let class = char_class(rope.char(cursor));
     let start = skip_backward(rope, cursor, line_start, |c| char_class(c) == class);
-    let end = skip_forward(rope, cursor, line_end, |c| char_class(c) == class);
+    let first_end = run_end(cursor);
+    let mut end = first_end;
 
-    match scope {
-        Scope::Inside => Some(TextRange::charwise(start, end)),
-        Scope::Around if class == CharClass::Blank => {
+    if scope == Scope::Inside {
+        for _ in 1..n {
             if end == line_end {
-                return None;
+                break;
             }
-
-            let next = char_class(rope.char(end));
-            let end = skip_forward(rope, end, line_end, |c| char_class(c) == next);
-
-            Some(TextRange::charwise(start, end))
+            end = run_end(end);
         }
-        Scope::Around => Some(include_blanks(rope, start, end, line_start, line_end)),
+
+        return Some(TextRange::charwise(start, end));
+    }
+
+    let starts_blank = class == CharClass::Blank;
+    let extra_words = if starts_blank { n } else { n - 1 };
+
+    for _ in 0..extra_words {
+        let next = skip_forward(rope, end, line_end, is_blank);
+
+        if next == line_end {
+            break;
+        }
+        end = run_end(next);
+    }
+
+    if !starts_blank {
+        Some(include_blanks(rope, start, end, line_start, line_end))
+    } else if end > first_end {
+        Some(TextRange::charwise(start, end))
+    } else {
+        None
     }
 }
 
-fn paragraph(scope: Scope, rope: &Rope, cursor: usize) -> Option<TextRange> {
+fn paragraph(scope: Scope, rope: &Rope, cursor: usize, n: usize) -> Option<TextRange> {
     let ends_with_newline = rope.len_chars() > 0 && rope.char(rope.len_chars() - 1) == '\n';
     let line_count = rope.len_lines() - usize::from(ends_with_newline);
     let line = rope.char_to_line(cursor);
@@ -93,16 +115,27 @@ fn paragraph(scope: Scope, rope: &Rope, cursor: usize) -> Option<TextRange> {
 
     let blank = is_blank(line);
     let mut first = block_start(line, blank);
-    let mut last = block_end(line, blank);
+    let first_block_end = block_end(line, blank);
+    let mut last = first_block_end;
+    let mut last_blank = blank;
+    let blocks = match scope {
+        Scope::Inside => n,
+        Scope::Around => n.saturating_mul(2),
+    };
+
+    for _ in 1..blocks {
+        if last == line_count {
+            break;
+        }
+        last_blank = !last_blank;
+        last = block_end(last, last_blank);
+    }
 
     if scope == Scope::Around {
-        let extended = block_end(last, !blank);
-
-        if extended > last {
-            last = extended;
-        } else if blank {
+        if blank && last == first_block_end {
             return None;
-        } else {
+        }
+        if !blank && !last_blank {
             first = block_start(first, true);
         }
     }
@@ -143,8 +176,20 @@ fn quoted(scope: Scope, rope: &Rope, cursor: usize, quote: char) -> Option<TextR
     None
 }
 
-fn pair(scope: Scope, rope: &Rope, cursor: usize, open: char, close: char) -> Option<TextRange> {
-    let start = find_open(rope, cursor, open, close)?;
+fn pair(
+    scope: Scope,
+    rope: &Rope,
+    cursor: usize,
+    open: char,
+    close: char,
+    n: usize,
+) -> Option<TextRange> {
+    let mut start = find_open(rope, cursor, open, close)?;
+
+    for _ in 1..n {
+        start = find_enclosing_open(rope, start, open, close)?;
+    }
+
     let end = find_close(rope, start, open, close)?;
 
     if scope == Scope::Around {
@@ -173,14 +218,18 @@ fn find_open(rope: &Rope, cursor: usize, open: char, close: char) -> Option<usiz
         return Some(cursor);
     }
 
+    find_enclosing_open(rope, cursor, open, close)
+}
+
+fn find_enclosing_open(rope: &Rope, pos: usize, open: char, close: char) -> Option<usize> {
     let mut depth = 0;
 
-    for (offset, c) in rope.chars_at(cursor).reversed().enumerate() {
+    for (offset, c) in rope.chars_at(pos).reversed().enumerate() {
         if c == close {
             depth += 1;
         } else if c == open {
             if depth == 0 {
-                return Some(cursor - offset - 1);
+                return Some(pos - offset - 1);
             }
             depth -= 1;
         }
@@ -256,7 +305,7 @@ mod tests {
         let rope = Rope::from(text);
 
         object
-            .resolve(scope, &rope, cursor)
+            .resolve(scope, &rope, cursor, 1)
             .map(|range| rope.slice(range.start..range.end).to_string())
     }
 

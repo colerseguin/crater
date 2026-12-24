@@ -23,7 +23,9 @@ pub enum Action {
     Undo,
     Redo,
     EnterInsert,
+    EnterVisual,
     EnterCommandLine,
+    Paste,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,8 +50,14 @@ pub enum Motion {
     Down,
     WordForward,
     WordBackward,
+    LongWordForward,
+    LongWordBackward,
     WordEnd,
+    LongWordEnd,
     FirstInLine,
+    ParagraphForward,
+    ParagraphBackward,
+    LastInLine,
     LineStart,
     LineMiddle,
     LineEnd,

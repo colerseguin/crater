@@ -7,7 +7,7 @@ use ropey::{Rope, RopeBuilder, RopeSlice, str_utils::byte_to_char_idx};
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
 use crate::{
-    chars::{char_class, is_blank, skip_backward, skip_forward},
+    chars::{CharClass, char_class, is_blank, skip_backward, skip_forward},
     transaction::Transaction,
 };
 
@@ -284,6 +284,14 @@ impl Document {
             .map_or(line_start, |offset| line_start + offset)
     }
 
+    pub fn get_last_non_blank_char_in_line(&self, line_idx: usize) -> Option<usize> {
+        let line_start = self.get_char_idx_at_line(line_idx);
+        let line_end = self.get_char_idx_at_line(line_idx + 1);
+        let end = skip_backward(&self.rope, line_end, line_start, is_blank);
+
+        (end > line_start).then(|| self.nth_prev_grapheme_boundary(end, 1))
+    }
+
     pub fn get_char_at_end_of_line(&self, line_idx: usize) -> usize {
         let line_start = self.get_char_idx_at_line(line_idx);
 
@@ -360,6 +368,53 @@ impl Document {
         pos
     }
 
+    pub fn nth_next_long_word(&self, pos: usize, n: usize) -> usize {
+        let len = self.rope.len_chars();
+        let mut pos = pos;
+
+        for _ in 0..n {
+            pos = skip_forward(&self.rope, pos, len, |c| {
+                char_class(c) == CharClass::Word || char_class(c) == CharClass::Punctuation
+            });
+            pos = skip_forward(&self.rope, pos, len, |c| is_blank(c));
+        }
+        pos
+    }
+
+    pub fn nth_next_word_end(&self, pos: usize, n: usize) -> usize {
+        let len = self.rope.len_chars();
+        let mut pos = pos;
+
+        for _ in 0..n {
+            let start = skip_forward(&self.rope, pos + 1, len, is_blank);
+            let Some(c) = self.rope.get_char(start) else {
+                break;
+            };
+            let class = char_class(c);
+
+            pos = skip_forward(&self.rope, start, len, |c| char_class(c) == class) - 1;
+        }
+
+        pos
+    }
+
+    pub fn nth_next_long_word_end(&self, pos: usize, n: usize) -> usize {
+        let len = self.rope.len_chars();
+        let mut pos = pos;
+
+        for _ in 0..n {
+            let start = skip_forward(&self.rope, pos + 1, len, is_blank);
+
+            if start >= len {
+                break;
+            }
+
+            pos = skip_forward(&self.rope, start, len, |c| !is_blank(c)) - 1;
+        }
+
+        pos
+    }
+
     pub fn nth_prev_word(&self, pos: usize, n: usize) -> usize {
         let mut pos = pos;
 
@@ -375,6 +430,67 @@ impl Document {
         }
 
         pos
+    }
+
+    pub fn nth_prev_long_word(&self, pos: usize, n: usize) -> usize {
+        let mut pos = pos;
+
+        for _ in 0..n {
+            pos = skip_backward(&self.rope, pos, 0, |c| is_blank(c));
+
+            if pos == 0 {
+                return 0;
+            }
+
+            pos = skip_backward(&self.rope, pos, 0, |c| {
+                char_class(c) == CharClass::Word || char_class(c) == CharClass::Punctuation
+            });
+        }
+
+        pos
+    }
+
+    pub fn get_slice(&self, from: usize, to: usize) -> RopeSlice<'_> {
+        self.rope.slice(from..to)
+    }
+
+    pub fn get_char_len(&self) -> usize {
+        self.rope.len_chars()
+    }
+
+    fn line_is_blank(&self, line_idx: usize) -> bool {
+        self.rope.line(line_idx).chars().all(char::is_whitespace)
+    }
+
+    pub fn nth_next_paragraph(&self, pos: usize, n: usize) -> usize {
+        let len = self.rope.len_lines();
+        let mut line = self.get_line_idx(pos);
+
+        for _ in 0..n {
+            while line < len && self.line_is_blank(line) {
+                line += 1;
+            }
+            while line < len && !self.line_is_blank(line) {
+                line += 1;
+            }
+        }
+
+        self.get_char_idx_at_line(line)
+    }
+
+    pub fn nth_prev_paragraph(&self, pos: usize, n: usize) -> usize {
+        let mut line = self.get_line_idx(pos);
+
+        for _ in 0..n {
+            while line > 0 && self.line_is_blank(line) {
+                line -= 1;
+            }
+            while line > 0 && !self.line_is_blank(line) {
+                line -= 1;
+            }
+        }
+
+        self.get_char_idx_at_line(line)
     }
 }
 

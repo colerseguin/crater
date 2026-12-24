@@ -78,6 +78,48 @@ impl Destination {
                 MotionKind::Exclusive,
                 false,
             )),
+            Motion::LongWordForward => Some(Self::new(
+                editor
+                    .document
+                    .nth_next_long_word(editor.cursor, count.unwrap_or(1)),
+                MotionKind::Exclusive,
+                false,
+            )),
+            Motion::LongWordBackward => Some(Self::new(
+                editor
+                    .document
+                    .nth_prev_long_word(editor.cursor, count.unwrap_or(1)),
+                MotionKind::Exclusive,
+                false,
+            )),
+            Motion::WordEnd => Some(Self::new(
+                editor
+                    .document
+                    .nth_next_word_end(editor.cursor, count.unwrap_or(1)),
+                MotionKind::Inclusive,
+                false,
+            )),
+            Motion::LongWordEnd => Some(Self::new(
+                editor
+                    .document
+                    .nth_next_long_word_end(editor.cursor, count.unwrap_or(1)),
+                MotionKind::Inclusive,
+                false,
+            )),
+            Motion::ParagraphForward => Some(Self::new(
+                editor
+                    .document
+                    .nth_next_paragraph(editor.cursor, count.unwrap_or(1)),
+                MotionKind::Exclusive,
+                false,
+            )),
+            Motion::ParagraphBackward => Some(Self::new(
+                editor
+                    .document
+                    .nth_prev_paragraph(editor.cursor, count.unwrap_or(1)),
+                MotionKind::Exclusive,
+                false,
+            )),
             Motion::LineStart => Some(Self::new(
                 editor.document.get_char_idx_at_line(editor.get_line()),
                 MotionKind::Exclusive,
@@ -118,6 +160,13 @@ impl Destination {
                 MotionKind::Exclusive,
                 false,
             )),
+            Motion::LastInLine => Some(Self::new(
+                editor
+                    .document
+                    .get_last_non_blank_char_in_line(editor.get_line())?,
+                MotionKind::Inclusive,
+                false,
+            )),
             Motion::Find {
                 target,
                 direction,
@@ -151,7 +200,6 @@ impl Destination {
 
                 Some(Self::new(pos, kind, false))
             }
-            Motion::WordEnd => None,
         }
     }
 

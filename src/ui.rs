@@ -1,5 +1,7 @@
 use gpui::{Context, Render};
 
+pub mod text_input;
+
 #[derive(Clone, Copy)]
 pub struct Theme {
     pub bg: u32,

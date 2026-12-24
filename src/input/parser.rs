@@ -90,6 +90,14 @@ impl Parser {
             'w' => TextObject::Word,
             'p' => TextObject::Paragraph,
             '"' | '\'' | '`' => TextObject::Quote(c),
+            '<' | '>' => TextObject::Pair {
+                open: '<',
+                close: '>',
+            },
+            '[' | ']' => TextObject::Pair {
+                open: '[',
+                close: ']',
+            },
             '(' | ')' | 'b' => TextObject::Pair {
                 open: '(',
                 close: ')',
@@ -108,9 +116,9 @@ impl Parser {
         match c {
             'g' => self.motion(Motion::FileStart),
             'e' => self.motion(Motion::FileEnd),
-            'm' => self.motion(Motion::LineMiddle),
-            'M' => self.motion(Motion::FileMiddle),
-            '_' => self.motion(Motion::LineEnd),
+            'm' => self.motion(Motion::LineMiddle), // TODO: Middle of screen line
+            'M' => self.motion(Motion::LineMiddle),
+            '_' => self.motion(Motion::LastInLine),
             _ => self.invalid(),
         }
     }
@@ -130,7 +138,13 @@ impl Parser {
             'k' => self.motion(Motion::Up),
             'l' => self.motion(Motion::Right),
             'w' => self.motion(Motion::WordForward),
+            'W' => self.motion(Motion::LongWordForward),
             'b' => self.motion(Motion::WordBackward),
+            'B' => self.motion(Motion::LongWordBackward),
+            'e' => self.motion(Motion::WordEnd),
+            'E' => self.motion(Motion::LongWordEnd),
+            '}' => self.motion(Motion::ParagraphForward),
+            '{' => self.motion(Motion::ParagraphBackward),
             '0' => self.motion(Motion::LineStart),
             '^' => self.motion(Motion::FirstInLine),
             '$' => self.motion(Motion::LineEnd),
@@ -146,6 +160,7 @@ impl Parser {
             'u' => self.action(Action::Undo),
             'i' => self.action(Action::EnterInsert),
             ':' => self.action(Action::EnterCommandLine),
+            'p' => self.action(Action::Paste),
             _ => self.invalid(),
         }
     }
