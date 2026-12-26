@@ -1,5 +1,7 @@
 use crate::{
-    action::{Action, Command, Direction, Motion, Operator, Scope, Target},
+    command::{Action, Command, Direction, Motion, Operator, Scope, Target},
+    command_line::CommandLineMode,
+    editor::ViewOption,
     input::key::{Key, KeyCode},
     text_object::TextObject,
 };
@@ -119,6 +121,8 @@ impl Parser {
             'm' => self.motion(Motion::LineMiddle), // TODO: Middle of screen line
             'M' => self.motion(Motion::LineMiddle),
             '_' => self.motion(Motion::LastInLine),
+            'n' if self.operator.is_some() => self.target(Target::SearchMatch(Direction::Forward)),
+            'N' if self.operator.is_some() => self.target(Target::SearchMatch(Direction::Backward)),
             _ => self.invalid(),
         }
     }
@@ -154,12 +158,29 @@ impl Parser {
             'F' => self.find(Direction::Backward, false),
             't' => self.find(Direction::Forward, true),
             'T' => self.find(Direction::Backward, true),
+            ';' => self.motion(Motion::RepeatFind { reverse: false }),
+            ',' => self.motion(Motion::RepeatFind { reverse: true }),
             'd' => self.operator(Operator::Delete),
             'c' => self.operator(Operator::Change),
             'y' => self.operator(Operator::Yank),
             'u' => self.action(Action::Undo),
             'i' => self.action(Action::EnterInsert),
-            ':' => self.action(Action::EnterCommandLine),
+            '%' => {
+                if self.count.is_some() {
+                    self.motion(Motion::PercentLine)
+                } else {
+                    self.motion(Motion::MatchingBracket)
+                }
+            }
+            ':' => self.action(Action::OpenView(ViewOption::CmdLine(CommandLineMode::Cmd))),
+            '/' => self.action(Action::OpenView(ViewOption::CmdLine(
+                CommandLineMode::Search(Direction::Forward),
+            ))),
+            '?' => self.action(Action::OpenView(ViewOption::CmdLine(
+                CommandLineMode::Search(Direction::Backward),
+            ))),
+            'n' => self.motion(Motion::Search { reverse: false }),
+            'N' => self.motion(Motion::Search { reverse: true }),
             'p' => self.action(Action::Paste),
             _ => self.invalid(),
         }

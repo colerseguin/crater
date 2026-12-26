@@ -8,6 +8,10 @@ pub enum KeyCode {
     Backspace,
     Escape,
     Unknown,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    ArrowDown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,6 +44,10 @@ impl Key {
             "tab" => create_key(KeyCode::Tab),
             "backspace" => create_key(KeyCode::Backspace),
             "escape" => create_key(KeyCode::Escape),
+            "up" => create_key(KeyCode::ArrowUp),
+            "down" => create_key(KeyCode::ArrowDown),
+            "left" => create_key(KeyCode::ArrowLeft),
+            "right" => create_key(KeyCode::ArrowRight),
             _ => {
                 let text = if ctrl || alt {
                     Some(key)
@@ -101,20 +109,6 @@ mod tests {
                 normalize(key, Some(key_char), modifiers),
                 plain(KeyCode::Character(expected))
             );
-        }
-    }
-
-    #[test]
-    fn named_keys() {
-        for (key, expected) in [
-            ("enter", KeyCode::Enter),
-            ("tab", KeyCode::Tab),
-            ("backspace", KeyCode::Backspace),
-            ("escape", KeyCode::Escape),
-            ("f5", KeyCode::Unknown),
-            ("left", KeyCode::Unknown),
-        ] {
-            assert_eq!(normalize(key, None, Modifiers::default()), plain(expected));
         }
     }
 

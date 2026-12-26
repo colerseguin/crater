@@ -1,5 +1,5 @@
 use crate::{
-    action::{Direction, Motion},
+    command::{Direction, Motion},
     document::Document,
     editor::EditorState,
     text_object::TextRange,
@@ -171,36 +171,91 @@ impl Destination {
                 target,
                 direction,
                 till,
-            } => {
-                let document = &editor.document;
+            } => Self::find(
+                editor,
+                editor.cursor,
+                target,
+                direction,
+                till,
+                count.unwrap_or(1),
+            ),
+            Motion::RepeatFind { reverse } => {
+                let (target, direction, till) = editor.last_find?;
+                let direction = if reverse {
+                    direction.reversed()
+                } else {
+                    direction
+                };
                 let n = count.unwrap_or(1);
-
-                let (pos, kind) = match direction {
+                let start = match direction {
+                    _ if !till || n != 1 => editor.cursor,
                     Direction::Forward => {
-                        let found = document.find_nth_char_forward(editor.cursor, target, n)?;
-                        let pos = if till {
-                            document.nth_prev_grapheme_boundary(found, 1)
-                        } else {
-                            found
-                        };
-
-                        (pos, MotionKind::Inclusive)
+                        editor.document.nth_next_grapheme_boundary(editor.cursor, 1)
                     }
                     Direction::Backward => {
-                        let found = document.find_nth_char_backward(editor.cursor, target, n)?;
-                        let pos = if till {
-                            document.nth_next_grapheme_boundary(found, 1)
-                        } else {
-                            found
-                        };
-
-                        (pos, MotionKind::Exclusive)
+                        editor.document.nth_prev_grapheme_boundary(editor.cursor, 1)
                     }
                 };
 
-                Some(Self::new(pos, kind, false))
+                Self::find(editor, start, target, direction, till, n)
             }
+            Motion::Search { reverse } => {
+                let direction = if reverse {
+                    editor.search_direction.reversed()
+                } else {
+                    editor.search_direction
+                };
+                let pos = editor.nth_search_pos(direction, count.unwrap_or(1))?;
+
+                Some(Self::new(pos, MotionKind::Exclusive, false))
+            }
+            Motion::MatchingBracket => Some(Self::new(
+                editor.document.find_matching_bracket(editor.cursor)?,
+                MotionKind::Inclusive,
+                false,
+            )),
+            Motion::PercentLine => Some(Self::new(
+                editor.document.get_nth_percent_line(count.unwrap_or(1)),
+                MotionKind::Inclusive,
+                true,
+            )),
         }
+    }
+
+    fn find(
+        editor: &EditorState,
+        start: usize,
+        target: char,
+        direction: Direction,
+        till: bool,
+        n: usize,
+    ) -> Option<Self> {
+        let document = &editor.document;
+
+        let (pos, kind) = match direction {
+            Direction::Forward => {
+                let found = document.find_nth_char_forward(start, target, n)?;
+                let pos = if till {
+                    document.nth_prev_grapheme_boundary(found, 1)
+                } else {
+                    found
+                };
+
+                (pos, MotionKind::Inclusive)
+            }
+            Direction::Backward => {
+                let found = document.find_nth_char_backward(start, target, n)?;
+                let pos = if till {
+                    document.nth_next_grapheme_boundary(found, 1)
+                } else {
+                    found
+                };
+
+                (pos, MotionKind::Exclusive)
+            }
+        };
+
+        Some(Self::new(pos, kind, false))
     }
 
     pub fn to_range(&self, document: &Document, cursor: usize) -> TextRange {

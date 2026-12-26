@@ -1,8 +1,8 @@
 use ropey::Rope;
 
 use crate::{
-    action::Scope,
     chars::{CharClass, char_class, is_blank, skip_backward, skip_forward},
+    command::Scope,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,7 +221,7 @@ fn find_open(rope: &Rope, cursor: usize, open: char, close: char) -> Option<usiz
     find_enclosing_open(rope, cursor, open, close)
 }
 
-fn find_enclosing_open(rope: &Rope, pos: usize, open: char, close: char) -> Option<usize> {
+pub fn find_enclosing_open(rope: &Rope, pos: usize, open: char, close: char) -> Option<usize> {
     let mut depth = 0;
 
     for (offset, c) in rope.chars_at(pos).reversed().enumerate() {
@@ -238,7 +238,7 @@ fn find_enclosing_open(rope: &Rope, pos: usize, open: char, close: char) -> Opti
     None
 }
 
-fn find_close(rope: &Rope, start: usize, open: char, close: char) -> Option<usize> {
+pub fn find_close(rope: &Rope, start: usize, open: char, close: char) -> Option<usize> {
     let mut depth = 0;
 
     for (offset, c) in rope.chars_at(start).enumerate() {

@@ -1,4 +1,4 @@
-use std::{fs::File, io::Read, path::Path};
+use std::{fs::File, io::Read, ops::Range, path::Path};
 
 use anyhow::{Result, anyhow};
 
@@ -8,6 +8,7 @@ use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
 use crate::{
     chars::{CharClass, char_class, is_blank, skip_backward, skip_forward},
+    text_object::{find_close, find_enclosing_open},
     transaction::Transaction,
 };
 
@@ -330,6 +331,25 @@ impl Document {
         self.get_char_idx_at_line(line_idx)
     }
 
+    pub fn find_matching_bracket(&self, pos: usize) -> Option<usize> {
+        let (offset, bracket) = self
+            .rope
+            .get_chars_at(pos)?
+            .take_while(|c| *c != '\n')
+            .enumerate()
+            .find(|(_, c)| matches!(c, '(' | ')' | '[' | ']' | '{' | '}'))?;
+        let start = pos + offset;
+
+        match bracket {
+            '(' => find_close(&self.rope, start, '(', ')'),
+            '[' => find_close(&self.rope, start, '[', ']'),
+            '{' => find_close(&self.rope, start, '{', '}'),
+            ')' => find_enclosing_open(&self.rope, start, '(', ')'),
+            ']' => find_enclosing_open(&self.rope, start, '[', ']'),
+            _ => find_enclosing_open(&self.rope, start, '{', '}'),
+        }
+    }
+
     pub fn find_nth_char_forward(&self, pos: usize, char: char, n: usize) -> Option<usize> {
         let start = pos + 1;
 
@@ -492,6 +512,30 @@ impl Document {
 
         self.get_char_idx_at_line(line)
     }
+
+    pub fn search_fwd(&self, query: &str) -> Vec<Range<usize>> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+
+        self.rope
+            .to_string()
+            .match_indices(query)
+            .map(|(byte, text)| {
+                let start = self.rope.byte_to_char(byte);
+                start..start + text.chars().count()
+            })
+            .collect()
+    }
+
+    pub fn get_nth_percent_line(&self, n: usize) -> usize {
+        let percentage = n.min(100) as f64 / 100.0;
+        let line_count = self.rope.len_lines() as f64;
+
+        let line = (percentage * line_count).floor() as usize;
+
+        self.get_char_idx_at_line(line)
+    }
 }
 
 #[cfg(test)]
@@ -586,6 +630,32 @@ mod tests {
 
             assert_eq!(document.nth_prev_line_pos(second_end, 1, 99), first_end);
             assert_eq!(document.nth_next_line_pos(0, 1, 99), second_end);
+        }
+    }
+
+    #[test]
+    fn matching_bracket() {
+        for (text, pos, expected) in [
+            ("(a)", 0, Some(2)),
+            ("(a)", 2, Some(0)),
+            ("f(a(b))", 0, Some(6)),
+            ("f(a(b))", 1, Some(6)),
+            ("f(a(b))", 5, Some(3)),
+            ("f(a(b))", 6, Some(1)),
+            ("{\n [x]\n}", 0, Some(7)),
+            ("{\n [x]\n}", 2, Some(5)),
+            ("ab\n()", 0, None),
+            ("(a", 0, None),
+            ("a)", 0, None),
+            ("", 0, None),
+        ] {
+            let document = Document::from_str(text);
+
+            assert_eq!(
+                document.find_matching_bracket(pos),
+                expected,
+                "{text:?} from {pos}"
+            );
         }
     }
 }
