@@ -189,7 +189,7 @@ impl Element for EditorSurface {
             .read(cx)
             .state
             .document
-            .get_line_idx(self.editor.read(cx).state.cursor);
+            .get_line_idx(self.editor.read(cx).state.cursor.head());
 
         let lines_in_view = bounds.size.height.to_f64() / line_height.to_f64();
         let y_offset = self.request_y_offset(cx, lines_in_view.floor(), line_idx as f64);
@@ -232,7 +232,7 @@ impl Element for EditorSurface {
                 .get_line(line_idx)
                 .map(|line| line.to_string())
                 .unwrap_or_default();
-            let byte_idx = state.document.get_byte_at_char(state.cursor);
+            let byte_idx = state.document.get_byte_at_char(state.cursor.head());
             let line_offset = state.document.get_line_offset(byte_idx, line_idx);
 
             shape(line.trim_end_matches(['\n', '\r']), theme.text, None).x_for_index(line_offset)
@@ -275,7 +275,10 @@ impl Element for EditorSurface {
             ));
 
             if first_line + idx == line_idx {
-                let byte_idx = editor.state.document.get_byte_at_char(editor.state.cursor);
+                let byte_idx = editor
+                    .state
+                    .document
+                    .get_byte_at_char(editor.state.cursor.head());
                 let line_offset = editor.state.document.get_line_offset(byte_idx, line_idx);
 
                 let x_pos = shaped.x_for_index(line_offset);
@@ -339,15 +342,21 @@ impl Element for EditorSurface {
         });
 
         let text_bounds = state.text_bounds;
-        window.with_content_mask(Some(ContentMask { bounds: text_bounds }), |window| {
-            for (idx, line) in state.lines.iter().enumerate() {
-                let origin = text_bounds.origin + point(-state.x_offset, state.line_height * idx);
-                paint_line(line, origin, state.line_height, window, cx);
-            }
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: text_bounds,
+            }),
+            |window| {
+                for (idx, line) in state.lines.iter().enumerate() {
+                    let origin =
+                        text_bounds.origin + point(-state.x_offset, state.line_height * idx);
+                    paint_line(line, origin, state.line_height, window, cx);
+                }
 
-            if let Some(cursor) = &state.cursor {
-                cursor.paint(state.line_height, window, cx);
-            }
-        });
+                if let Some(cursor) = &state.cursor {
+                    cursor.paint(state.line_height, window, cx);
+                }
+            },
+        );
     }
 }

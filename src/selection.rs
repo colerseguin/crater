@@ -1,3 +1,5 @@
+use crate::text_object::TextRange;
+
 pub struct Selection {
     head: usize,
     anchor: usize,
@@ -24,7 +26,16 @@ impl Selection {
         self.head = pos;
     }
 
-    pub fn to_range() {}
+    pub fn to_range(&self, linewise: bool) -> TextRange {
+        let start = self.head.min(self.anchor);
+        let end = self.head.max(self.anchor);
+
+        TextRange {
+            start,
+            end,
+            linewise,
+        }
+    }
 }
 
 impl Default for Selection {

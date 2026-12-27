@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui::{
-    Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, KeyDownEvent, ParentElement,
-    Render, Styled, div, relative, rgb,
+    Context, EventEmitter, FocusHandle, InteractiveElement, KeyDownEvent, ParentElement, Render,
+    Styled, div, relative, rgb,
 };
 
 use crate::{
@@ -12,6 +12,7 @@ use crate::{
     input::{key::Key, parser::Parser},
     keybind::handle_key_event,
     motion::Destination,
+    selection::Selection,
     text_object::TextRange,
     transaction::{Edit, Transaction},
     ui::get_theme,
@@ -60,7 +61,7 @@ impl Register {
 
 pub struct EditorState {
     pub document: Document,
-    pub cursor: usize,
+    pub cursor: Selection,
     pub max_col: usize,
     pub mode: Mode,
     x_scroll: f64,
@@ -103,7 +104,7 @@ impl EditorState {
         Self {
             document,
             mode: Mode::Normal,
-            cursor: 0,
+            cursor: Selection::new(0, 0),
             max_col: 0,
             x_scroll: 0.0,
             y_scroll: 0.0,
@@ -139,9 +140,9 @@ impl EditorState {
     pub fn nth_search_pos(&self, direction: Direction, n: usize) -> Option<usize> {
         let results = &self.search_results;
         let first = match direction {
-            Direction::Forward => results.partition_point(|res| res.start <= self.cursor),
+            Direction::Forward => results.partition_point(|res| res.start <= self.cursor.head()),
             Direction::Backward => {
-                results.partition_point(|res| res.start < self.cursor)
+                results.partition_point(|res| res.start < self.cursor.head())
                     + results.len().saturating_sub(1)
             }
         };
@@ -153,9 +154,9 @@ impl EditorState {
     fn nth_search_match(&self, direction: Direction, n: usize) -> Option<TextRange> {
         let results = &self.search_results;
         let first = match direction {
-            Direction::Forward => results.partition_point(|res| res.end <= self.cursor),
+            Direction::Forward => results.partition_point(|res| res.end <= self.cursor.head()),
             Direction::Backward => {
-                results.partition_point(|res| res.start <= self.cursor)
+                results.partition_point(|res| res.start <= self.cursor.head())
                     + results.len().saturating_sub(1)
             }
         };
@@ -229,7 +230,7 @@ impl EditorState {
         match command.action {
             Action::Move(motion) => {
                 if let Some(dest) = Destination::resolve_motion(motion, self, command.count) {
-                    self.cursor = dest.pos;
+                    self.cursor.set_pos(dest.pos, false);
 
                     if !dest.keep_column {
                         self.set_max_col();
@@ -241,7 +242,7 @@ impl EditorState {
                 target: Target::Motion(motion),
             } => {
                 if let Some(dest) = Destination::resolve_motion(motion, self, command.count) {
-                    let range = dest.to_range(&self.document, self.cursor);
+                    let range = dest.to_range(&self.document, self.cursor.head());
 
                     self.operate(operator, range);
                 }
@@ -250,7 +251,9 @@ impl EditorState {
                 operator,
                 target: Target::TextObject { scope, object },
             } => {
-                if let Some(range) = object.resolve(scope, self.document.text(), self.cursor, n) {
+                if let Some(range) =
+                    object.resolve(scope, self.document.text(), self.cursor.head(), n)
+                {
                     self.operate(operator, range);
                 }
             }
@@ -320,21 +323,23 @@ impl EditorState {
 
             self.apply(Transaction::new(
                 vec![Edit::insert(pos, text)],
-                self.cursor,
+                self.cursor.head(),
                 cursor,
             ));
         } else if !register.text.is_empty() {
             let text = register.text.repeat(n);
-            let line_end = self.document.nth_next_line_pos(self.cursor, 0, usize::MAX);
+            let line_end = self
+                .document
+                .nth_next_line_pos(self.cursor.head(), 0, usize::MAX);
             let pos = self
                 .document
-                .nth_next_grapheme_boundary(self.cursor, 1)
+                .nth_next_grapheme_boundary(self.cursor.head(), 1)
                 .min(line_end);
             let end = pos + text.chars().count();
 
             self.apply(Transaction::new(
                 vec![Edit::insert(pos, text)],
-                self.cursor,
+                self.cursor.head(),
                 end,
             ));
             self.goto(self.document.nth_prev_grapheme_boundary(end, 1));
@@ -364,14 +369,18 @@ impl EditorState {
 
     fn delete_range(&mut self, range: TextRange) {
         if range.start < range.end {
-            self.apply(Transaction::delete(self.cursor, range.start, range.end));
+            self.apply(Transaction::delete(
+                self.cursor.head(),
+                range.start,
+                range.end,
+            ));
         }
     }
 
     fn run(&mut self, transaction: &Transaction) -> Transaction {
         let inverse = self.document.run_transaction(transaction);
         self.search_stale = true;
-        self.cursor = transaction.cursor_after();
+        self.cursor.set_pos(transaction.cursor_after(), false);
         self.set_max_col();
 
         inverse
@@ -398,39 +407,41 @@ impl EditorState {
     }
 
     pub fn insert(&mut self, val: &str) {
-        self.apply(Transaction::insert(self.cursor, val));
+        self.apply(Transaction::insert(self.cursor.head(), val));
     }
 
     pub fn remove(&mut self) {
-        let start = self.document.nth_prev_grapheme_boundary(self.cursor, 1);
+        let start = self
+            .document
+            .nth_prev_grapheme_boundary(self.cursor.head(), 1);
         let range = TextRange {
             start,
-            end: self.cursor,
+            end: self.cursor.head(),
             linewise: false,
         };
         self.delete_range(range);
     }
 
     fn set_max_col(&mut self) {
-        let line_idx = self.document.get_line_idx(self.cursor);
+        let line_idx = self.document.get_line_idx(self.cursor.head());
         let line_start = self.document.get_char_idx_at_line(line_idx);
 
-        self.max_col = self.cursor - line_start;
+        self.max_col = self.cursor.head() - line_start;
     }
 
     pub fn get_line(&self) -> usize {
-        self.document.get_line_idx(self.cursor)
+        self.document.get_line_idx(self.cursor.head())
     }
 
     pub fn get_col(&self) -> usize {
-        let line_idx = self.document.get_line_idx(self.cursor);
+        let line_idx = self.document.get_line_idx(self.cursor.head());
         let char_idx = self.document.get_char_idx_at_line(line_idx);
 
-        self.cursor.saturating_sub(char_idx)
+        self.cursor.head().saturating_sub(char_idx)
     }
 
     pub fn goto(&mut self, pos: usize) {
-        self.cursor = pos;
+        self.cursor.set_pos(pos, false);
         self.set_max_col();
     }
 }
@@ -530,7 +541,7 @@ mod tests {
             state.goto(start);
             press(&mut state, keys);
 
-            assert_eq!(state.cursor, expected, "{keys} from {start}");
+            assert_eq!(state.cursor.head(), expected, "{keys} from {start}");
         }
     }
 
@@ -565,7 +576,7 @@ mod tests {
             ("héé foo", Forward, 4),
             ("xfoo foo\n", Backward, 5),
         ] {
-            assert_eq!(search(text, "foo", direction).cursor, expected);
+            assert_eq!(search(text, "foo", direction).cursor.head(), expected);
         }
     }
 
@@ -576,7 +587,7 @@ mod tests {
                 let mut state = search("foo bar\n", query, Direction::Backward);
                 press(&mut state, keys);
 
-                assert_eq!(state.cursor, 0);
+                assert_eq!(state.cursor.head(), 0);
                 assert_eq!(state.document.text().to_string(), "foo bar\n");
                 assert!(matches!(state.mode, Mode::Normal));
             }
@@ -621,7 +632,10 @@ mod tests {
             press(&mut state, keys);
 
             assert_eq!(
-                (state.document.text().to_string().as_str(), state.cursor),
+                (
+                    state.document.text().to_string().as_str(),
+                    state.cursor.head()
+                ),
                 (text, cursor),
                 "{keys} from {start} {direction:?}"
             );
@@ -645,14 +659,14 @@ mod tests {
         state.goto(0);
         state.insert("xx");
         press(&mut state, "n");
-        assert_eq!(state.cursor, 3);
+        assert_eq!(state.cursor.head(), 3);
 
         press(&mut state, "d2gnn");
-        assert_eq!(state.cursor, 3);
+        assert_eq!(state.cursor.head(), 3);
 
         press(&mut state, "un");
         assert_eq!(state.document.text().to_string(), "xx-foo-foo\n");
-        assert_eq!(state.cursor, 7);
+        assert_eq!(state.cursor.head(), 7);
     }
 
     #[test]

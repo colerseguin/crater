@@ -35,20 +35,20 @@ impl Destination {
             Motion::Left => Some(Self::new(
                 editor
                     .document
-                    .nth_prev_grapheme_boundary(editor.cursor, count.unwrap_or(1)),
+                    .nth_prev_grapheme_boundary(editor.cursor.head(), count.unwrap_or(1)),
                 MotionKind::Exclusive,
                 false,
             )),
             Motion::Right => Some(Self::new(
                 editor
                     .document
-                    .nth_next_grapheme_boundary(editor.cursor, count.unwrap_or(1)),
+                    .nth_next_grapheme_boundary(editor.cursor.head(), count.unwrap_or(1)),
                 MotionKind::Exclusive,
                 false,
             )),
             Motion::Up => Some(Self::new(
                 editor.document.nth_prev_line_pos(
-                    editor.cursor,
+                    editor.cursor.head(),
                     count.unwrap_or(1),
                     editor.max_col,
                 ),
@@ -57,7 +57,7 @@ impl Destination {
             )),
             Motion::Down => Some(Self::new(
                 editor.document.nth_next_line_pos(
-                    editor.cursor,
+                    editor.cursor.head(),
                     count.unwrap_or(1),
                     editor.max_col,
                 ),
@@ -67,56 +67,56 @@ impl Destination {
             Motion::WordForward => Some(Self::new(
                 editor
                     .document
-                    .nth_next_word(editor.cursor, count.unwrap_or(1)),
+                    .nth_next_word(editor.cursor.head(), count.unwrap_or(1)),
                 MotionKind::Exclusive,
                 false,
             )),
             Motion::WordBackward => Some(Self::new(
                 editor
                     .document
-                    .nth_prev_word(editor.cursor, count.unwrap_or(1)),
+                    .nth_prev_word(editor.cursor.head(), count.unwrap_or(1)),
                 MotionKind::Exclusive,
                 false,
             )),
             Motion::LongWordForward => Some(Self::new(
                 editor
                     .document
-                    .nth_next_long_word(editor.cursor, count.unwrap_or(1)),
+                    .nth_next_long_word(editor.cursor.head(), count.unwrap_or(1)),
                 MotionKind::Exclusive,
                 false,
             )),
             Motion::LongWordBackward => Some(Self::new(
                 editor
                     .document
-                    .nth_prev_long_word(editor.cursor, count.unwrap_or(1)),
+                    .nth_prev_long_word(editor.cursor.head(), count.unwrap_or(1)),
                 MotionKind::Exclusive,
                 false,
             )),
             Motion::WordEnd => Some(Self::new(
                 editor
                     .document
-                    .nth_next_word_end(editor.cursor, count.unwrap_or(1)),
+                    .nth_next_word_end(editor.cursor.head(), count.unwrap_or(1)),
                 MotionKind::Inclusive,
                 false,
             )),
             Motion::LongWordEnd => Some(Self::new(
                 editor
                     .document
-                    .nth_next_long_word_end(editor.cursor, count.unwrap_or(1)),
+                    .nth_next_long_word_end(editor.cursor.head(), count.unwrap_or(1)),
                 MotionKind::Inclusive,
                 false,
             )),
             Motion::ParagraphForward => Some(Self::new(
                 editor
                     .document
-                    .nth_next_paragraph(editor.cursor, count.unwrap_or(1)),
+                    .nth_next_paragraph(editor.cursor.head(), count.unwrap_or(1)),
                 MotionKind::Exclusive,
                 false,
             )),
             Motion::ParagraphBackward => Some(Self::new(
                 editor
                     .document
-                    .nth_prev_paragraph(editor.cursor, count.unwrap_or(1)),
+                    .nth_prev_paragraph(editor.cursor.head(), count.unwrap_or(1)),
                 MotionKind::Exclusive,
                 false,
             )),
@@ -173,7 +173,7 @@ impl Destination {
                 till,
             } => Self::find(
                 editor,
-                editor.cursor,
+                editor.cursor.head(),
                 target,
                 direction,
                 till,
@@ -188,13 +188,13 @@ impl Destination {
                 };
                 let n = count.unwrap_or(1);
                 let start = match direction {
-                    _ if !till || n != 1 => editor.cursor,
-                    Direction::Forward => {
-                        editor.document.nth_next_grapheme_boundary(editor.cursor, 1)
-                    }
-                    Direction::Backward => {
-                        editor.document.nth_prev_grapheme_boundary(editor.cursor, 1)
-                    }
+                    _ if !till || n != 1 => editor.cursor.head(),
+                    Direction::Forward => editor
+                        .document
+                        .nth_next_grapheme_boundary(editor.cursor.head(), 1),
+                    Direction::Backward => editor
+                        .document
+                        .nth_prev_grapheme_boundary(editor.cursor.head(), 1),
                 };
 
                 Self::find(editor, start, target, direction, till, n)
@@ -210,7 +210,9 @@ impl Destination {
                 Some(Self::new(pos, MotionKind::Exclusive, false))
             }
             Motion::MatchingBracket => Some(Self::new(
-                editor.document.find_matching_bracket(editor.cursor)?,
+                editor
+                    .document
+                    .find_matching_bracket(editor.cursor.head())?,
                 MotionKind::Inclusive,
                 false,
             )),
